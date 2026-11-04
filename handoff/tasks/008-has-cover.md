@@ -1,7 +1,7 @@
 ---
 id: 008
 title: Write cover presence into the index (work.has_cover)
-status: review
+status: merged
 repo: shelf-crawler
 from: claude
 to: codex

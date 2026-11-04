@@ -10,4 +10,4 @@ import _ "embed"
 var SchemaV2 string
 
 // SchemaVersion is the MAJOR.MINOR version schema.sql writes to meta.schema_version.
-const SchemaVersion = "2.1"
+const SchemaVersion = "2.2"
