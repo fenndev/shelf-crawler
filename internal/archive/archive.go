@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS library_info(key TEXT PRIMARY KEY, fetched TEXT NOT N
 CREATE TABLE IF NOT EXISTS work_anchor(id INTEGER PRIMARY KEY, rid TEXT NOT NULL, created TEXT NOT NULL);
 -- ... and the id each edition belonged to at the last build
 CREATE TABLE IF NOT EXISTS work_rid(rid TEXT PRIMARY KEY, id INTEGER NOT NULL) WITHOUT ROWID;
+-- consortium member checks: a member's ebook count against its consortium's (more = it has Advantage titles of its own)
+CREATE TABLE IF NOT EXISTS member_check(key TEXT NOT NULL, parent TEXT NOT NULL, at TEXT NOT NULL, ebooks INTEGER,
+  parent_ebooks INTEGER, PRIMARY KEY(key, at)) WITHOUT ROWID;
 `
 
 // Now is the archive's timestamp format.
@@ -639,5 +642,46 @@ func (a *Archive) PutWorkIDs(newAnchors map[int]string, ridID map[string]int) er
 func (a *Archive) HighWater() string {
 	var s sql.NullString
 	a.DB.QueryRow("SELECT max(x) FROM (SELECT max(last_seen) x FROM listing UNION ALL SELECT max(at) FROM avail_last)").Scan(&s)
+	return s.String
+}
+
+// ------------------------------------------------------------------ consortium member checks
+
+// MemberCheck is one comparison of a member's ebook count with its consortium's.
+type MemberCheck struct {
+	Key, Parent, At      string
+	Ebooks, ParentEbooks int
+}
+
+// Extra: titles the member shows beyond the shared collection (its own Advantage titles).
+func (m MemberCheck) Extra() int { return m.Ebooks - m.ParentEbooks }
+
+// PutMemberCheck records a check.
+func (a *Archive) PutMemberCheck(m MemberCheck) error {
+	_, err := a.DB.Exec("INSERT OR REPLACE INTO member_check VALUES(?,?,?,?,?)", m.Key, m.Parent, m.At, m.Ebooks, m.ParentEbooks)
+	return err
+}
+
+// LastMemberChecks: the latest check per member key.
+func (a *Archive) LastMemberChecks() (map[string]MemberCheck, error) {
+	rows, err := a.DB.Query(`SELECT key, parent, at, coalesce(ebooks,0), coalesce(parent_ebooks,0) FROM member_check m
+		WHERE at = (SELECT max(at) FROM member_check WHERE key = m.key)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]MemberCheck{}
+	for rows.Next() {
+		var m MemberCheck
+		rows.Scan(&m.Key, &m.Parent, &m.At, &m.Ebooks, &m.ParentEbooks)
+		out[m.Key] = m
+	}
+	return out, rows.Err()
+}
+
+// LastMemberCheckAt: when members were last checked ("" never).
+func (a *Archive) LastMemberCheckAt() string {
+	var s sql.NullString
+	a.DB.QueryRow("SELECT max(at) FROM member_check").Scan(&s)
 	return s.String
 }

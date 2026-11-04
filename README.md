@@ -25,12 +25,15 @@ shelf-crawler details                    # reading levels (OverDrive) + page cou
 shelf-crawler similar                    # refit the similar-books model on every work
 shelf-crawler rebuild [--out PATH]       # books.db from the archive with no network at all, then export
 shelf-crawler export                     # publish the v2 index from books.db + the archive (no network, ~1 min for Washington)
+shelf-crawler consortia [--apply]        # consortium members vs their shared collection (one request each); --apply crawls
+                                         # members with titles of their own and stops crawling members without
 shelf-crawler remove tacoma | list | directory
 shelf-crawler run                        # daemon: seed if empty, then every day at RUN_AT: update (refresh on the 1st), availability, details, export
 ```
 
 Environment: `SHELF_DATA` (default `./data`), `EBOOKS_DB`, `SHELF_INDEX` (default `$SHELF_DATA/index/books.db`), `SHELF_ARCHIVE`, `CRAWL_RPS` (requests per second, default 2),
-`SEED_KEYS` (for `run`: comma-separated OverDrive keys, or `all` for the Washington list; default `tacoma,everett,anytime-puyallup`),
+`SEED_KEYS` (for `run`: comma-separated OverDrive keys, or `all` for the Washington list; default `tacoma,everett,anytime`),
+`MEMBER_CHECK_DAYS` (how often `run` re-checks consortium members, default 7),
 `RUN_AT` (daily time, default `03:30`, container local time; set `TZ`). One job runs at a time (`data/crawl.lock`).
 
 ## Docker
@@ -49,6 +52,10 @@ The web app mounts the same volume (it reads `books.db`, writes `covers/`). See 
   counts on the first page (then sort orders as a last resort). Measured: Tacoma 27.6k ebooks, 278 requests; Yakima Valley
   32.1k, 900 requests (2,701 with the fixed BISAC-first order the Python pipeline used), both 100% coverage. Every request goes through one
   client: a fixed gap between requests, retries with backoff, extra backoff on 401/403/429, a request count per crawl.
+* **Consortia**: a consortium's shared collection is crawled once, under its own key (`anytime`). A member (`anytime-puyallup`)
+  shows that collection plus any Advantage titles it bought for its own patrons, so it is crawled only when its ebook count
+  is higher than the consortium's. `add` applies this to any member key (adding the consortium first), and `consortia`
+  re-checks every member weekly (from `run`), keeping each comparison in the archive (`member_check`).
 * **Archive** (`internal/archive`): raw responses, append-only, zlib JSON. A title or ISBN asked once is never asked again
   (including "not found"). Full crawls mark listings they no longer see as withdrawn; availability changes are kept as history.
   The format is the one the original Python pipeline wrote, so its archives (and its `enrich.jsonl`) carry over.

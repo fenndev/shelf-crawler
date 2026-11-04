@@ -13,12 +13,15 @@
 //	shelf-crawler rebuild [--out PATH]            rebuild books.db from the archive with no network at all, then export
 //	shelf-crawler export                          publish the v2 index (docs/contract.md) from books.db + the archive, no network
 //	shelf-crawler directory                       re-download Libby's library directory (~550 requests)
+//	shelf-crawler consortia [--apply]             compare consortium members with their shared collection; --apply crawls
+//	                                              members with titles of their own and stops crawling the rest
 //	shelf-crawler list
 //	shelf-crawler run                             seed if empty, then the daily schedule (update + availability + details; full refresh on the 1st)
 //
 // Environment: SHELF_DATA (data directory, default ./data), EBOOKS_DB (working index, v1), SHELF_INDEX (published v2 index,
 // default $SHELF_DATA/index/books.db), SHELF_ARCHIVE, CRAWL_RPS (default 2),
-// SEED_KEYS (for run; comma-separated keys or "all"; default tacoma,everett,anytime-puyallup), RUN_AT (daily time, default 03:30).
+// SEED_KEYS (for run; comma-separated keys or "all"; default tacoma,everett,anytime), RUN_AT (daily time, default 03:30),
+// MEMBER_CHECK_DAYS (how often run re-checks consortium members, default 7).
 package main
 
 import (
@@ -76,7 +79,7 @@ func lock(dir string) *os.File {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|export|directory|list|run [args]")
+	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|export|directory|consortia|list|run [args]")
 	os.Exit(2)
 }
 
@@ -93,6 +96,7 @@ func main() {
 	key := fs.String("key", "", "OverDrive library key")
 	pick := fs.Int("pick", 1, "which candidate to add")
 	dry := fs.Bool("dry-run", false, "only show what would be added")
+	apply := fs.Bool("apply", false, "consortia: crawl or stop crawling members as the check says")
 	out := fs.String("out", cfg.db, "output path")
 	fs.Parse(reorder(args))
 	pos := fs.Args()
@@ -153,6 +157,9 @@ func main() {
 	case "similar":
 		defer lock(cfg.data).Close()
 		check(index.Refit(db, cfg.model, logger))
+	case "consortia":
+		defer lock(cfg.data).Close()
+		check(e.consortia(*apply))
 	case "export":
 		defer lock(cfg.data).Close()
 		check(e.export())
@@ -328,6 +335,11 @@ func (e *env) add(l lib) error {
 		logger.Printf("%s is already indexed; use refresh", l.name)
 		return nil
 	}
+	if skip, err := e.memberGate(l); err != nil {
+		return err
+	} else if skip {
+		return nil
+	}
 	lid, err := index.EnsureLibrary(e.db, index.SlugFor(e.db, l.key), l.key, l.name, "", l.home, l.consortium)
 	if err != nil {
 		return err
@@ -368,7 +380,7 @@ func (e *env) seed(list [][2]string, dry bool) error {
 // run: seed the index when it is empty (SEED_KEYS), then every day at RUN_AT: titles added since the last crawl (a full
 // re-crawl on the 1st of the month instead), availability, details.
 func (e *env) run() {
-	keys := strings.Split(getenv("SEED_KEYS", "tacoma,everett,anytime-puyallup"), ",")
+	keys := strings.Split(getenv("SEED_KEYS", "tacoma,everett,anytime"), ",")
 	var list [][2]string
 	if len(keys) == 1 && keys[0] == "all" {
 		list = washington
@@ -387,6 +399,9 @@ func (e *env) run() {
 		}
 	}
 	job("seed", func() error { return e.seed(list, false) }) // already-indexed keys are skipped
+	if e.memberCheckDue() {
+		job("consortia", func() error { return e.consortia(true) })
+	}
 	job("details", func() error { return index.Details(e.ctx, e.db, e.a, e.od, false, logger) })
 	job("export", e.export)
 	at := getenv("RUN_AT", "03:30")
@@ -405,6 +420,9 @@ func (e *env) run() {
 		}
 		job("availability", func() error { return e.each("availability", nil, true) })
 		job("details", func() error { return index.Details(e.ctx, e.db, e.a, e.od, false, logger) })
+		if e.memberCheckDue() {
+			job("consortia", func() error { return e.consortia(true) })
+		}
 		job("export", e.export)
 	}
 }

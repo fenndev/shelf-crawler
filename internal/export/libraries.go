@@ -62,6 +62,23 @@ func libraries(s *src, info map[string]json.RawMessage, states, kinds map[string
 		out = append(out, x)
 		byKey[d.key] = x
 	}
+	// libraries known only from an archived record (e.g. a member no longer crawled, without a directory download)
+	var infoKeys []string
+	for k := range info {
+		if _, ok := byKey[k]; !ok {
+			infoKeys = append(infoKeys, k)
+		}
+	}
+	sort.Strings(infoKeys)
+	for _, k := range infoKeys {
+		var r overdrive.LibraryAccounts
+		if json.Unmarshal(info[k], &r) != nil || r.Name == "" {
+			continue
+		}
+		x := &lib{v1: -1, key: k, name: r.Name, norm: text.NormKey(r.Name), site: k}
+		out = append(out, x)
+		byKey[k] = x
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if (a.v1 >= 0) != (b.v1 >= 0) {

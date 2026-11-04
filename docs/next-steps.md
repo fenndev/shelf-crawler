@@ -75,8 +75,10 @@ github.com/fenndev/shelf (SvelteKit); this repository is the crawler and databas
 * Shelf smoke tests on the rebuilt working index: 56 pass, 5 fail. 3 are `/libraries`, which reads the old Python worker's
   `job` table that crawler-built indexes never had (Step 3 removes it); 2 need books these libraries don't hold.
 * Consortium detection needs each library's `/libraries/<key>` record in the archive. Crawls from now on store it; older
-  archives get it on the next `update` (one request per library). The Washington list crawls `anytime-puyallup` (a member
-  view); crawling `anytime` instead would give every member the shared collection.
+  archives get it on the next `update` (one request per library). The Washington list now crawls `anytime` (the shared
+  collection) instead of `anytime-puyallup`. Members are crawled only when they show more ebooks than the consortium
+  (`consortia`, weekly from `run`; `add` applies the same rule). An existing index that still has `anytime-puyallup` drops
+  it at the first weekly check after `anytime` is added, unless Puyallup has titles of its own.
 
 ## Constraints
 * **Goodreads** stopped issuing API keys in 2020; scraping breaks its terms. **Amazon/Kindle** reviews have no open API.

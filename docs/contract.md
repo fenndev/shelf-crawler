@@ -101,7 +101,10 @@ consortium itself (e.g. `anytime`), and keys flagged as consortium in the same w
 `anytime-puyallup`, accounts `[-1, 98]`, 98 being its Advantage account). Directory entries that were never fetched are
 placed by the directory's `websiteId`. When both a member and its consortium are crawled, the member's rows that the
 consortium also holds are dropped (they are the shared collection); when only a member is crawled, its rows stay as they
-are, so index the consortium's own key to give every member the shared collection.
+are, so index the consortium's own key to give every member the shared collection. The crawler does this itself: adding a
+member key adds its consortium first, and a member is crawled only while its ebook count is higher than the consortium's
+(it has Advantage titles of its own). `shelf-crawler consortia` re-checks every member weekly and records each comparison
+(archive table `member_check`).
 
 The web app computes this set once per request (it is a handful of ids) and uses it everywhere below as `:libs`. When it shows
 which library holds a book, a holding at an ancestor is shown under the visitor's own library name ("via WA Anytime"). A library

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 
@@ -139,27 +140,51 @@ func Verify(ctx context.Context, c *Client, key string) Verified {
 	}
 	json.Unmarshal(body, &lib)
 	v := Verified{OK: true, Key: key, Name: lib.Name, Consortium: lib.IsConsortium, Home: lib.Links.LibraryHome.Href, Raw: body}
-	if body, err := c.Get(ctx, "/libraries/"+url.PathEscape(key)+"/media", url.Values{"perPage": {"1"}}, 2); err == nil {
-		var m struct {
-			Facets struct {
-				MediaTypes struct {
-					Items []struct {
-						ID         string `json:"id"`
-						TotalItems int    `json:"totalItems"`
-					} `json:"items"`
-				} `json:"mediaTypes"`
-			} `json:"facets"`
-		}
-		json.Unmarshal(body, &m)
-		n := 0
-		for _, i := range m.Facets.MediaTypes.Items {
-			if i.ID == "ebook" {
-				n = i.TotalItems
-			}
-		}
+	if n, err := EbookCount(ctx, c, key); err == nil {
 		v.Ebooks = &n
 	}
 	return v
+}
+
+// EbookCount: how many ebooks a library's catalogue shows (one request). For a consortium member this is the shared
+// collection plus the member's own Advantage titles, so comparing it with the consortium's count shows whether the member
+// has titles of its own.
+func EbookCount(ctx context.Context, c *Client, key string) (int, error) {
+	body, err := c.Get(ctx, "/libraries/"+url.PathEscape(key)+"/media", url.Values{"perPage": {"1"}}, 2)
+	if err != nil {
+		return 0, err
+	}
+	var m struct {
+		Facets struct {
+			MediaTypes struct {
+				Items []struct {
+					ID         string `json:"id"`
+					TotalItems int    `json:"totalItems"`
+				} `json:"items"`
+			} `json:"mediaTypes"`
+		} `json:"facets"`
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, i := range m.Facets.MediaTypes.Items {
+		if i.ID == "ebook" {
+			n = i.TotalItems
+		}
+	}
+	return n, nil
+}
+
+// IsConsortiumRoot: the record of a consortium's shared collection (accounts exactly [-1]).
+func (a LibraryAccounts) IsConsortiumRoot() bool { return len(a.Accounts) == 1 && a.Accounts[0] == -1 }
+
+// Site is the websiteId as text ("" when absent); libraries sharing it share a collection.
+func (a LibraryAccounts) Site() string {
+	if a.WebsiteID == nil {
+		return ""
+	}
+	return fmt.Sprint(a.WebsiteID)
 }
 
 // LibraryRecord fetches the raw /libraries/<key> record (one request).
