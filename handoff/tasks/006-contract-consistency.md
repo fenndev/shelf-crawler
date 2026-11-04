@@ -1,11 +1,11 @@
 ---
 id: 006
 title: Check docs/contract.md against the code and list every mismatch
-status: open
+status: claimed
 repo: shelf-crawler
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/006-contract-consistency
 pr:
