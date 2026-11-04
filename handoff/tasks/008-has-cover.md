@@ -1,14 +1,14 @@
 ---
 id: 008
 title: Write cover presence into the index (work.has_cover)
-status: open
+status: review
 repo: shelf-crawler
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-d9deff21-9tgu9m
 branch: codex/008-has-cover
-pr:
+pr: https://github.com/fenndev/shelf-crawler/pull/9
 ---
 ## Goal
 `work.has_cover` is always NULL: the API resolves covers on demand and keeps the result on disk (`data/covers/<id>-s.jpg`,

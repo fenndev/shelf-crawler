@@ -157,8 +157,10 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
   rowid = `work.id`; `fts_book` indexes the representative edition, with the other editions' titles, subtitles and authors
   added to `extra`. `fts_author` has rowid = `author.id`, one row holding every spelling; `term` + `spell` are the
   spelling-correction vocabulary.
-* `work.has_cover` is NULL for now: the crawler resolves covers on demand through `/v1/covers` and does not yet write what
-  it found back into the index. The web app does not read it.
+* `work.has_cover` is a snapshot of the crawler's cover cache at full export: 1 when `<id>-s.jpg` exists,
+  0 for a `.none` marker younger than 14 days, otherwise NULL. A cached thumbnail takes precedence over a negative marker.
+  Availability-only publication leaves this snapshot unchanged; the next full export refreshes it. The web app proxies
+  `/v1/covers` and never resolves covers itself.
 * `meta`: §3.
 
 ## 7. Rules for the web app
