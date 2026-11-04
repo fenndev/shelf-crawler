@@ -1,4 +1,4 @@
-# Shelf ⇄ shelf-crawler contract (index schema `2.1`, crawler API `v1`)
+# Shelf ⇄ shelf-crawler contract (index schema `2.2`, crawler API `v1`)
 
 Status: Nov 2026. The crawler writes it (`shelf-crawler export`, `internal/export`), Shelf reads it read-only, and
 `shelf-crawler serve` (also part of `run`) provides the HTTP API (§11).
@@ -24,7 +24,8 @@ migrations (`cover`, `library.held`, `job`). v2 moves all of that into the crawl
 
 ## 2. Versioning
 
-* `meta.schema_version` is `MAJOR.MINOR` (this document: `2.1`; 2.1 added `library.city`, `zip`, `lat`, `lon`). The crawler also sets `PRAGMA user_version` to the major.
+* `meta.schema_version` is `MAJOR.MINOR` (this document: `2.2`; 2.1 added `library.city`, `zip`, `lat`, `lon`; 2.2 added the Open Library ratings on
+  `work`: `ol_key`, `rating`, `rating_n`, `want_to_read`). The crawler also sets `PRAGMA user_version` to the major.
 * **Minor** bump: additive only. New tables, new nullable or defaulted columns, new indexes, new `meta` keys, new values in
   open-ended enums (`library.kind`, `tag.type`). Readers must ignore what they don't know, so they must name their columns
   (no `SELECT *` whose result is passed through blindly).
@@ -42,7 +43,7 @@ migrations (`cover`, `library.held`, `job`). v2 moves all of that into the crawl
 
 | key | required | meaning |
 |---|---|---|
-| `schema_version` | yes | `2.1` |
+| `schema_version` | yes | `2.2` |
 | `built_at` | yes | ISO time this file was created by a full build. Changes only when a new file is published (§8) |
 | `version` | yes | opaque string, changes on **every** write (full or incremental). The web app's cache key for everything it derives from the index (facet CSR, memoised queries, library list). Replaces v1's `version` + `embed_version` |
 | `archive_hwm` | yes | newest listing or availability observation in the archive when this file was built (a full build copies availability from the working index, so values the API wrote to the archive only after the last availability pass are not in it yet); in-place updates leave it as it is |
@@ -72,9 +73,10 @@ migrations (`cover`, `library.held`, `job`). v2 moves all of that into the crawl
     working. A v2 work containing several v1 books keeps the lowest of their ids; the rest become aliases.
 * **`library.slug` is stable forever** (cookie, URLs, API `?lib=`). Libraries already indexed keep the slug they had in
   the v1 index (v1 cut slugs at 30 characters). Others get the source key lowercased with runs of other characters replaced
-  by `-`; OverDrive keys are unique, so collisions are not expected (if one happens, the later key, in key order, gets `-2`).
-  Caveat: rows for consortium members that have no key of their own (from `/branches` or the registry) take their slug from
-  the consortium key and the member's name, so a renamed member gets a new slug; a visitor's cookie then simply drops it. **`library.id` is stable only within one file**: never store it outside the index.
+  by `-`; consortium members with no key of their own (from `/branches` or the registry) get `<consortium key>-<member
+  name>`. A collision gets `-2`, `-3`…. The crawler records every slug it gives out (archive table `library_slug`), so a
+  library keeps its slug through renames and list changes, and a slug is never given to another library, even after its
+  library leaves the index. **`library.id` is stable only within one file**: never store it outside the index.
 * `edition.id`, `author.id`, `series.id`, `subject.id`, `tag.id`, `format.id`, `term.id` are stable only within one file.
   `author.id` and `series.id` appear in URLs today (`/author/<id>`, `/series/<id>`); the crawler keeps them stable across
   incremental updates and makes a best effort across rebuilds (assigned in a deterministic order), but the web app should
@@ -135,6 +137,11 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
   count or reading level missing there is taken from another edition of the work. `family_id` groups the same title by the
   same author across languages ("Dune" in three languages); `twin_of` marks omnibus or near-identical twins that series pages
   hide; `bundle` flags box sets and bilingual doubles so the single book wins as a card.
+* Ratings (2.2): `work.rating`, `rating_n`, `want_to_read` and `ol_key` come from Open Library's answers about the work's
+  ISBNs (already fetched for page counts and kept in the archive, so they cost no extra requests); the answer with the most
+  ratings wins. They are Open Library's own readers' ratings: sparse, and NULL when it has none. Readers should show a
+  rating only with its count (and treat a handful of ratings as weak), and must cope with an index older than 2.2 that
+  lacks the columns.
 * `work_alias`: retired ids (§4).
 * `edition`: one per source title (OverDrive reserve id `rid`; `tid` is the title id used in Libby links).
 * `isbn`: every ISBN-13 seen on any edition, for ISBN search.
@@ -157,8 +164,10 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
   rowid = `work.id`; `fts_book` indexes the representative edition, with the other editions' titles, subtitles and authors
   added to `extra`. `fts_author` has rowid = `author.id`, one row holding every spelling; `term` + `spell` are the
   spelling-correction vocabulary.
-* `work.has_cover` is NULL for now: the crawler resolves covers on demand through `/v1/covers` and does not yet write what
-  it found back into the index. The web app does not read it.
+* `work.has_cover` is a snapshot of the crawler's cover cache at full export: 1 when `<id>-s.jpg` exists,
+  0 for a `.none` marker younger than 14 days, otherwise NULL. A cached thumbnail takes precedence over a negative marker.
+  Availability-only publication leaves this snapshot unchanged; the next full export refreshes it. The web app proxies
+  `/v1/covers` and never resolves covers itself.
 * `meta`: §3.
 
 ## 7. Rules for the web app
@@ -328,10 +337,13 @@ in a separate app database, not in `books.db`). `/v1/ratings/…` is reserved fo
 
 ## 12. Known limitations inherited from the web app's rules
 
-The same-work rules are a literal port of the web app's (`internal/match`, pinned by golden tests generated from
-`util.js`), so they keep its known mistakes, now applied once at build time instead of on every page:
-* identical titles merge before subtitles are compared, so "Libby Loves Science: Mix and Measure" and "…: States of
-  Matter", or workbooks for different grades, become one work;
+The same-work rules are a port of the web app's (`internal/match`, pinned by golden tests generated from `util.js`) with
+one deliberate change: identical titles whose subtitles both name something and share no word are two works ("Libby Loves
+Science: Mix and Measure" / "…: States of Matter", "The Hallowed Isle: The Book of the Sword" / "…of the Spear"), unless
+one subtitle reads as an edition blurb ("A Penguin Enriched eBook Classic", "HTML Edition"). On the test data that split
+184 pairs of distinct books and kept 25 blurb pairs together. The golden test allows exactly that difference. Still open:
+* subtitles that differ only by a number or grade still merge (workbooks "Summer Before Grade 2" / "Grade K", "Century,
+  Book 1" / "Book 2");
 * "Title" merges with "Title: other-work subtitle" (the web app's issue F2), and volume numbers that appear only in the
   subtitle ("Century, Book 1" / "Book 2") are not seen;
 * CJK volume markers (上/中/下) and bracketed Roman numerals are not seen as volumes, series twins are not checked for author,

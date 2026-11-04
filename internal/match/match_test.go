@@ -43,7 +43,7 @@ func loadGolden(t *testing.T) golden {
 
 func TestGolden(t *testing.T) {
 	g := loadGolden(t)
-	bad := 0
+	bad, split := 0, 0
 	fail := func(f string, a ...any) {
 		bad++
 		if bad <= 40 {
@@ -71,7 +71,12 @@ func TestGolden(t *testing.T) {
 		i, j := int(p[0].(float64)), int(p[1].(float64))
 		a, b := recs[i], recs[j]
 		if got := SameWork(a, b); got != p[2].(bool) {
-			fail("SameWork(%+v, %+v) = %v", a, b, got)
+			// the one deliberate difference from util.js: identical titles with real, disjoint subtitles are two works
+			if p[2].(bool) && !got && flat(a.Title) == flat(b.Title) && distinctSubtitles(a.Subtitle, b.Subtitle) {
+				split++
+			} else {
+				fail("SameWork(%+v, %+v) = %v", a, b, got)
+			}
 		}
 		if got := SameTitleLoose(a, b); got != p[3].(bool) {
 			fail("SameTitleLoose(%q, %q) = %v", a.Title, b.Title, got)
@@ -92,7 +97,7 @@ func TestGolden(t *testing.T) {
 	if bad > 0 {
 		t.Errorf("%d mismatches against util.js", bad)
 	}
-	t.Logf("%d records, %d pairs, %d author pairs", len(g.Recs), len(g.Pairs), len(g.Authors))
+	t.Logf("%d records, %d pairs, %d author pairs; %d pairs deliberately split (distinct subtitles)", len(g.Recs), len(g.Pairs), len(g.Authors), split)
 }
 
 func TestCluster(t *testing.T) {
@@ -101,5 +106,26 @@ func TestCluster(t *testing.T) {
 	got := Cluster(items, func(r Rec) string { return TitleKey(r.Title) }, SameWork)
 	if len(got) != 3 || len(got[0]) != 2 {
 		t.Fatalf("clusters %v", got)
+	}
+}
+
+// Identical titles: one work unless both subtitles name something different (and neither is an edition blurb).
+func TestDistinctSubtitles(t *testing.T) {
+	for _, c := range []struct {
+		title, a, b string
+		same        bool
+	}{
+		{"Libby Loves Science", "Mix and Measure", "States of Matter", false},
+		{"The Hallowed Isle", "The Book of the Sword", "The Book of the Spear", false}, // "book" is noise: sword / spear
+		{"The Rational Bible", "Genesis", "Exodus", false},
+		{"Moby Dick", "Or, The Whale", "A Penguin Enriched eBook Classic", true},
+		{"Alice's Adventures in Wonderland", "Illustrated by Arthur Rackham", "HTML Edition", true},
+		{"Frankenstein", "", "Annotated for Scientists", true},
+		{"Walden", "A Library of America Paperback Classic", "150th Anniversary Edition", true},
+	} {
+		got := SameWork(Rec{Title: c.title, Subtitle: c.a}, Rec{Title: c.title, Subtitle: c.b})
+		if got != c.same {
+			t.Errorf("%s: %q / %q same=%v, want %v", c.title, c.a, c.b, got, c.same)
+		}
 	}
 }

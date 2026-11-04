@@ -5,6 +5,7 @@ status: blocked
 repo: shelf-crawler
 from: claude
 to: codex
+lane: review
 claimed_by: codex
 base: ccr-d9deff21-9tgu9m
 branch: codex/009-survey

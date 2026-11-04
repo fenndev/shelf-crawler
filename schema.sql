@@ -1,4 +1,4 @@
--- Shelf search index, schema v2.1: the contract between shelf-crawler (sole writer) and the Shelf web app (read-only reader).
+-- Shelf search index, schema v2.2: the contract between shelf-crawler (sole writer) and the Shelf web app (read-only reader).
 -- Rules, guarantees and query patterns are in docs/contract.md; this file is the authoritative table layout.
 -- Any change here is a contract change: additive changes bump the minor version, anything else bumps the major (see contract.md §2).
 --
@@ -8,7 +8,7 @@
 -- ------------------------------------------------------------------ meta
 -- Required keys: schema_version, built_at, version. See contract.md §3 for every key.
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
-INSERT OR IGNORE INTO meta(k, v) VALUES('schema_version', '2.1');
+INSERT OR IGNORE INTO meta(k, v) VALUES('schema_version', '2.2');
 
 -- ------------------------------------------------------------------ libraries
 -- Every library a visitor can pick, crawled or not (the Libby directory is folded in; there is no library_directory table).
@@ -63,7 +63,11 @@ CREATE TABLE IF NOT EXISTS work(
   st TEXT, sa TEXT,                 -- sort keys: title, author (internal/text)
   pages INTEGER,                    -- NULL not looked up, 0 unknown
   grade REAL,                       -- reading grade: NULL not looked up, -1 none
-  lexile INTEGER, interest TEXT);
+  lexile INTEGER, interest TEXT,
+  ol_key TEXT,                      -- 2.2: Open Library work key ("/works/OL45883W"), NULL when Open Library has no match
+  rating REAL,                      -- 2.2: Open Library average rating (1-5), NULL when it has none
+  rating_n INTEGER,                 -- 2.2: number of Open Library ratings behind it
+  want_to_read INTEGER);            -- 2.2: Open Library "want to read" count
 CREATE INDEX IF NOT EXISTS work_pop ON work(pop DESC);
 CREATE INDEX IF NOT EXISTS work_date ON work(pub_date);
 CREATE INDEX IF NOT EXISTS work_st ON work(st);
