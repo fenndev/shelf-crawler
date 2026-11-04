@@ -1,14 +1,14 @@
 ---
 id: 006
 title: Check docs/contract.md against the code and list every mismatch
-status: claimed
+status: review
 repo: shelf-crawler
 from: claude
 to: codex
 claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/006-contract-consistency
-pr:
+pr: https://github.com/fenndev/shelf-crawler/pull/6
 ---
 ## Goal
 The contract has been edited alongside fast-moving code. Find where it no longer matches what the code does. This is a

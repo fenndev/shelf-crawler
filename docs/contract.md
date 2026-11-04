@@ -1,7 +1,7 @@
 # Shelf ⇄ shelf-crawler contract (index schema `2.1`, crawler API `v1`)
 
-Status: Nov 2026. The crawler writes it (Step 2: `shelf-crawler export`, `internal/export`). The web app does not read it
-yet (Step 3), and the HTTP API does not exist yet (Step 4).
+Status: Nov 2026. The crawler writes it (`shelf-crawler export`, `internal/export`), Shelf reads it read-only, and
+`shelf-crawler serve` (also part of `run`) provides the HTTP API (§11).
 
 There are two interfaces between the repositories, and nothing else:
 
@@ -124,8 +124,8 @@ with `indexed = 0` and no indexed ancestor holds nothing yet; the picker should 
 All columns are documented inline in `schema.sql`; this section gives the rules that don't fit there.
 
 * `work`: one search card. "Same work" = same language, same normalised title, same series position / volume / issue,
-  compatible subtitle, agreeing author (spelling variants merged only when first names agree); the rules now in the web app's
-  `util.js` move to the crawler with their tests as golden cases. Display fields come from the representative edition
+  compatible subtitle, agreeing author (spelling variants merged only when first names agree); the former web app
+  `util.js` rules are ported to `internal/match`, with golden tests. Display fields come from the representative edition
   (`edition_id`: the edition held by the most libraries, then one with an ISBN). `family_id` groups the same title by the
   same author across languages ("Dune" in three languages); `twin_of` marks omnibus or near-identical twins that series pages
   hide; `bundle` flags box sets and bilingual doubles so the single book wins as a card.
@@ -225,8 +225,8 @@ dedupe pass: one row of `work` is one card. Browsing lists show one card per `fa
 
 `shelf-crawler run` serves it next to its schedule and `shelf-crawler serve` serves it alone; it listens on `SERVE_ADDR`
 (default `:8080`); the web app finds it at `SHELF_CRAWLER_URL` (default
-`http://shelf-crawler:8080`, the Compose service name). It is meant for a private network (localhost or the Docker network),
-not the internet.
+`http://127.0.0.1:8080`; Compose sets `http://shelf-crawler:8080` explicitly). It is meant for a private network
+(localhost or the Docker network), not the internet.
 
 General rules:
 * JSON in and out (UTF-8), except covers. Times are ISO-8601 UTC. Paths are versioned (`/v1/…`); a breaking change gets
