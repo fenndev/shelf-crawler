@@ -144,7 +144,7 @@ CREATE INDEX IF NOT EXISTS work_tag_w ON work_tag(work_id);
 CREATE TABLE IF NOT EXISTS format(id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL);  -- id = bit in fmt masks (0..62)
 
 -- ------------------------------------------------------------------ text search
--- fts_book / fts_tri / fts_desc rowid = work.id; fts_author rowid = author.id (one row per author_name spelling allowed).
+-- fts_book / fts_tri / fts_desc rowid = work.id; fts_author rowid = author.id (one row holding every spelling).
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_book USING fts5(title, subtitle, author, series, extra,
   content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2', prefix='2');
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_tri USING fts5(name, content='', contentless_delete=1,

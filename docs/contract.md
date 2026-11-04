@@ -45,10 +45,12 @@ migrations (`cover`, `library.held`, `job`). v2 moves all of that into the crawl
 | `schema_version` | yes | `2.1` |
 | `built_at` | yes | ISO time this file was created by a full build. Changes only when a new file is published (§8) |
 | `version` | yes | opaque string, changes on **every** write (full or incremental). The web app's cache key for everything it derives from the index (facet CSR, memoised queries, library list). Replaces v1's `version` + `embed_version` |
-| `archive_hwm` | yes | latest archive timestamp this index reflects (newest listing or availability observation) |
+| `archive_hwm` | yes | newest listing or availability observation in the archive when this file was built (a full build copies availability from the working index, so values the API wrote to the archive only after the last availability pass are not in it yet); in-place updates leave it as it is |
 | `generator` | yes | `shelf-crawler <version or git revision>` |
 | `similar_k` | yes | intended length of each `similar` list (§6) |
-| `n_works`, `n_libraries` | yes | counts, for status displays |
+| `n_works`, `n_libraries` | yes | counts, for status displays: works, and libraries with `indexed = 1` (not all library rows) |
+| `source_merged_at` | yes | the working index's `merged_at` this file was built from; when the working index has merged since, the next publish is a full build |
+| `availability_at` | no | when availability was last refreshed in place |
 | `directory_at` | no | when the library directory was last refreshed |
 | `details_at`, `similar_at` | no | when reading levels / page counts and the similar lists were last computed |
 
@@ -70,7 +72,9 @@ migrations (`cover`, `library.held`, `job`). v2 moves all of that into the crawl
     working. A v2 work containing several v1 books keeps the lowest of their ids; the rest become aliases.
 * **`library.slug` is stable forever** (cookie, URLs, API `?lib=`). Libraries already indexed keep the slug they had in
   the v1 index (v1 cut slugs at 30 characters). Others get the source key lowercased with runs of other characters replaced
-  by `-`; OverDrive keys are unique, so collisions are not expected (if one happens, the later key, in key order, gets `-2`). **`library.id` is stable only within one file**: never store it outside the index.
+  by `-`; OverDrive keys are unique, so collisions are not expected (if one happens, the later key, in key order, gets `-2`).
+  Caveat: rows for consortium members that have no key of their own (from `/branches` or the registry) take their slug from
+  the consortium key and the member's name, so a renamed member gets a new slug; a visitor's cookie then simply drops it. **`library.id` is stable only within one file**: never store it outside the index.
 * `edition.id`, `author.id`, `series.id`, `subject.id`, `tag.id`, `format.id`, `term.id` are stable only within one file.
   `author.id` and `series.id` appear in URLs today (`/author/<id>`, `/series/<id>`); the crawler keeps them stable across
   incremental updates and makes a best effort across rebuilds (assigned in a deterministic order), but the web app should
@@ -113,7 +117,7 @@ with `parent_id` = the consortium, `key` = `<consortium key>#<branchId>`, slug `
 re-fetched at each weekly check and joins and departures are logged. A member's own key (`anytime-puyallup`), needed to see
 its Advantage titles, is known only when someone adds it or the directory lists it; such keys are compared as above.
 
-The web app computes this set once per request (it is a handful of ids) and uses it everywhere below as `:libs`. When it shows
+The web app follows at most five levels of parents (real chains have one), and computes this set once per request (it is a handful of ids) and uses it everywhere below as `:libs`. When it shows
 which library holds a book, a holding at an ancestor is shown under the visitor's own library name ("via WA Anytime"). A library
 with `indexed = 0` and no indexed ancestor holds nothing yet; the picker should say so rather than hide it.
 
@@ -151,7 +155,8 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
   rowid = `work.id`; `fts_book` indexes the representative edition, with the other editions' titles, subtitles and authors
   added to `extra`. `fts_author` has rowid = `author.id`, one row holding every spelling; `term` + `spell` are the
   spelling-correction vocabulary.
-* `work.has_cover` stays NULL until the crawler serves covers (Step 4); until then the web app keeps its own cover chain.
+* `work.has_cover` is NULL for now: the crawler resolves covers on demand through `/v1/covers` and does not yet write what
+  it found back into the index. The web app does not read it.
 * `meta`: §3.
 
 ## 7. Rules for the web app
@@ -174,10 +179,12 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
   symlink `books.db → books-<built_at>.db` (create a temporary symlink, `rename` it over). SQLite resolves symlinks, so `-wal`
   and `-shm` files belong to the real file and never mix between generations. Old files are deleted after a grace period
   (default 1 hour) once no reader should hold them.
-* **Incremental updates** (daily `update`, `availability`, `details`, results written back from the API) will modify the
-  current file in place, in short WAL transactions, and set a new `meta.version` in the same transaction. Step 2 publishes
-  full builds only: `shelf-crawler export` (and `rebuild`, and the daily `run` after its jobs) writes a new generation. At
-  Washington scale that takes about a minute.
+* **Publishing** (the end of the daily schedule and of every admin job): when the working index has merged books or
+  details since the published file was built (`meta.source_merged_at`), or the file has another schema major, a full
+  build writes a new generation. Otherwise availability is refreshed **in place** in the current file: holdings' copies,
+  holds and wait times from the working index, in one WAL transaction that sets a new `meta.version`. New works never
+  appear in place. `shelf-crawler export` always does a full build. At Washington scale a full build takes about two minutes.
+* Generation files are named to the microsecond and never reused; the crawl lock means one export at a time.
 * Readers therefore see either a whole new file (new `built_at`) or a consistent in-place change (new `version`); never a
   half-built index.
 
@@ -266,7 +273,8 @@ Live copies and holds for up to 100 editions at one library.
 * `titles`: OverDrive reserve ids (`edition.rid`).
 * Values come from a cache of about 5 minutes per (library, title); misses are fetched in one bulk request to OverDrive.
   Every fetched value is written to the archive's availability tables at once (so one visitor's lookup serves everyone and
-  history is kept), and to `holding` at the next incremental index update.
+  history is kept). They reach `holding` when that library's next availability pass has run and been published (the
+  published index is built from the working index, which the API does not write to).
 
 ```json
 {
@@ -306,8 +314,8 @@ accepted too (old URLs); the answer is JPEG either way (Go's standard library ha
 | `GET /v1/jobs` | the latest 100 admin jobs |
 
 Library search ("sno isle", a zip code) needs no endpoint: every US library is a row of `library` in the index. Each admin
-job runs under the same lock as the schedule and ends with a new export, so its result reaches the web app as a new index
-generation.
+job runs under the same lock as the schedule and ends with a publish (a new generation, or an in-place availability refresh
+when no books changed), which the web app picks up by itself.
 
 The web app keeps its own admin gate (`ADMIN_TOKEN`, sessions) in front of its pages and calls these with `CRAWLER_TOKEN`.
 
@@ -324,7 +332,9 @@ The same-work rules are a literal port of the web app's (`internal/match`, pinne
   Matter", or workbooks for different grades, become one work;
 * "Title" merges with "Title: other-work subtitle" (the web app's issue F2), and volume numbers that appear only in the
   subtitle ("Century, Book 1" / "Book 2") are not seen;
-* see the web app's AGENTS.md (F1-F4) for the rest. Fixing them is now a crawler change plus a golden-test update.
+* CJK volume markers (上/中/下) and bracketed Roman numerals are not seen as volumes, series twins are not checked for author,
+  and the first-name rule splits some nicknames (Frances / Fanny Burney). Fixing them is now a crawler change plus a
+  golden-test update.
 
 ## 13. Decisions for the owner
 

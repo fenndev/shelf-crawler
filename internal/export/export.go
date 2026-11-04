@@ -99,13 +99,7 @@ func Build(o Options) (st Stats, err error) {
 	}
 	holds := map[hkey]*hold{}
 	var hOrder []hkey
-	score := func(a availRow) int64 {
-		s := a.owned.Int64
-		if a.always != 0 || a.avail.Int64 > 0 {
-			s += 1e6
-		}
-		return s
-	}
+	score := holdingScore
 	dropped := 0
 	for _, a := range s.avail {
 		l, w := byV1[a.lib], workOf[a.book]
@@ -206,10 +200,13 @@ func Build(o Options) (st Stats, err error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return st, err
 	}
-	stamp := time.Now().UTC().Format("20060102T150405Z")
+	stamp := time.Now().UTC().Format("20060102T150405.000000Z")
 	builtAt := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	file := filepath.Join(dir, "books-"+stamp+".db")
-	for _, x := range []string{"", "-wal", "-shm", "-journal"} {
+	if _, err := os.Stat(file); err == nil {
+		return st, fmt.Errorf("export: %s already exists (another export at the same moment?)", file)
+	}
+	for _, x := range []string{"-wal", "-shm", "-journal"} {
 		os.Remove(file + x)
 	}
 	db, err := sql.Open("sqlite", "file:"+file+"?_pragma=journal_mode(OFF)&_pragma=synchronous(OFF)")
@@ -395,7 +392,7 @@ func Build(o Options) (st Stats, err error) {
 		}
 	}
 	meta := map[string]string{
-		"schema_version": shelfcrawler.SchemaVersion, "built_at": builtAt, "version": builtAt + "/1", "archive_hwm": o.Archive.HighWater(),
+		"schema_version": shelfcrawler.SchemaVersion, "built_at": builtAt, "version": builtAt + "/" + stamp, "archive_hwm": o.Archive.HighWater(),
 		"generator": o.Generator, "similar_k": fmt.Sprint(o.SimilarK), "n_works": fmt.Sprint(len(works)), "n_libraries": fmt.Sprint(indexed),
 		"similar_at": builtAt, "source_merged_at": s.meta["merged_at"],
 	}

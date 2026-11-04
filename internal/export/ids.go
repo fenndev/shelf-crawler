@@ -61,32 +61,52 @@ func AssignIDs(clusters []Cluster, anchor map[int]string, ridID map[string]int) 
 			claimed[id] = ci
 		}
 	}
-	// 2. ids whose anchor is gone: the cluster with most of their editions takes them, if it has no id yet
-	for ci, c := range clusters {
-		if res.IDs[ci] != 0 {
-			continue
-		}
-		votes := map[int]int{}
-		for _, r := range c.Rids {
-			if id, ok := ridID[r]; ok {
+	// 2. ids whose anchor is gone: each goes to the cluster holding most of its editions, compared across every cluster
+	// without an id yet (ties: the lower id, then the earlier cluster). Strongest claims are settled first.
+	type claim struct{ id, ci, n int }
+	var claims []claim
+	{
+		votes := map[[2]int]int{}
+		for ci, c := range clusters {
+			if res.IDs[ci] != 0 {
+				continue
+			}
+			for _, r := range c.Rids {
+				id, ok := ridID[r]
+				if !ok {
+					continue
+				}
 				if _, live := ridCluster[anchor[id]]; live && anchor[id] != "" {
 					continue // its anchor is published elsewhere: that cluster owns it
 				}
 				if _, taken := claimed[id]; !taken {
-					votes[id]++
+					votes[[2]int{id, ci}]++
 				}
 			}
 		}
-		best, bestN := 0, 0
-		for id, n := range votes {
-			if n > bestN || (n == bestN && id < best) {
-				best, bestN = id, n
+		for k, n := range votes {
+			claims = append(claims, claim{k[0], k[1], n})
+		}
+		sort.Slice(claims, func(a, b int) bool {
+			x, y := claims[a], claims[b]
+			if x.n != y.n {
+				return x.n > y.n
 			}
+			if x.id != y.id {
+				return x.id < y.id
+			}
+			return x.ci < y.ci
+		})
+	}
+	for _, c := range claims {
+		if res.IDs[c.ci] != 0 {
+			continue
 		}
-		if best != 0 {
-			res.IDs[ci] = best
-			claimed[best] = ci
+		if _, taken := claimed[c.id]; taken {
+			continue
 		}
+		res.IDs[c.ci] = c.id
+		claimed[c.id] = c.ci
 	}
 	// 3. new ids
 	for ci, c := range clusters {

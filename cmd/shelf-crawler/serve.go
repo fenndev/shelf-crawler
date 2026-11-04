@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,7 +99,7 @@ func newAPI(e *env) (*api, error) {
 func (a *api) index() (*sql.DB, error) {
 	target, err := filepath.EvalSymlinks(a.e.cfg.index)
 	if err != nil {
-		return nil, fmt.Errorf("no published index yet (%s): run `shelf-crawler export`", a.e.cfg.index)
+		return nil, errors.New("no published index yet: run `shelf-crawler export`")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -159,8 +160,9 @@ func fail(w http.ResponseWriter, status int, code, msg string) {
 
 func (a *api) admin(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if a.token == "" || subtle.ConstantTimeCompare([]byte(got), []byte(a.token)) != 1 {
+		auth := r.Header.Get("Authorization")
+		got, ok := strings.CutPrefix(auth, "Bearer ")
+		if a.token == "" || !ok || subtle.ConstantTimeCompare([]byte(got), []byte(a.token)) != 1 {
 			fail(w, 401, "unauthorized", "admin endpoints need Authorization: Bearer <CRAWLER_TOKEN>")
 			return
 		}
@@ -591,13 +593,20 @@ func (a *api) status(w http.ResponseWriter, r *http.Request) {
 		day := time.Now().UTC().Format("2006-01-02")
 		out["budget"] = map[string]any{"day": day, "cap": b.Cap, "used": b.Used(), "by_host": a.e.a.UsageByHost(day)}
 	}
-	out["crawls"] = a.e.a.RecentCrawls(20)
+	crawls := a.e.a.RecentCrawls(20)
+	if crawls == nil {
+		crawls = []archive.CrawlRow{}
+	}
+	out["crawls"] = crawls
 	a.jobsMu.Lock()
 	jobs := append([]*apiJob(nil), a.jobs...)
 	cur := a.current
 	a.jobsMu.Unlock()
 	if len(jobs) > 12 {
 		jobs = jobs[len(jobs)-12:]
+	}
+	if jobs == nil {
+		jobs = []*apiJob{}
 	}
 	out["jobs"] = jobs
 	out["current"] = cur
@@ -643,7 +652,11 @@ func (a *api) busy(slug string) bool {
 func (a *api) listJobs(w http.ResponseWriter, r *http.Request) {
 	a.jobsMu.Lock()
 	defer a.jobsMu.Unlock()
-	reply(w, 200, map[string]any{"jobs": a.jobs})
+	jobs := a.jobs
+	if jobs == nil {
+		jobs = []*apiJob{}
+	}
+	reply(w, 200, map[string]any{"jobs": jobs})
 }
 
 func (a *api) addLibrary(w http.ResponseWriter, r *http.Request) {
@@ -723,7 +736,7 @@ func (a *api) worker(ctx context.Context) {
 			j.Finished = &s
 			if err != nil {
 				j.Status = "error"
-				m := "The job failed: " + trunc(err.Error(), 200)
+				m := "The job failed: " + trunc(cleanMessage(err.Error()), 200)
 				j.Message = &m
 			} else {
 				j.Status = "done"
@@ -760,3 +773,8 @@ func (a *api) runJob(j *apiJob) error {
 	}
 	return fmt.Errorf("unknown job %s", j.Kind)
 }
+
+var reAbsPath = regexp.MustCompile(`(?:/[A-Za-z0-9._-]+){2,}`)
+
+// cleanMessage keeps file paths out of messages the API shows (contract section 11.1).
+func cleanMessage(m string) string { return reAbsPath.ReplaceAllString(m, "<path>") }

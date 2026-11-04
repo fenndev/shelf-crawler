@@ -228,3 +228,40 @@ func TestUpdateAvailabilityInPlace(t *testing.T) {
 		t.Fatal("a merge since the build needs a full build")
 	}
 }
+
+// The holding row describes the most borrowable edition: always available, then most copies free, then most owned.
+func TestHoldingScoreOrder(t *testing.T) {
+	n := func(v int64) sql.NullInt64 { return sql.NullInt64{Int64: v, Valid: true} }
+	always := availRow{always: 1, owned: n(1), avail: n(0)}
+	free3 := availRow{owned: n(3), avail: n(3)}
+	free1 := availRow{owned: n(40), avail: n(1)}
+	owned9 := availRow{owned: n(9), avail: n(0)}
+	owned2 := availRow{owned: n(2), avail: n(0)}
+	order := []availRow{always, free3, free1, owned9, owned2}
+	for i := 1; i < len(order); i++ {
+		if holdingScore(order[i-1]) <= holdingScore(order[i]) {
+			t.Fatalf("rank %d should beat rank %d", i-1, i)
+		}
+	}
+}
+
+// In-place updates refuse a published index of another schema major; the next publish is then a full build.
+func TestInPlaceRefusesOtherMajor(t *testing.T) {
+	db, a, out := fixture(t)
+	db.Exec("INSERT OR REPLACE INTO meta(k,v) VALUES('merged_at','m1')")
+	v2 := build(t, db, a, out)
+	target, _ := filepath.EvalSymlinks(out)
+	w, err := sql.Open("sqlite", "file:"+target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Exec("UPDATE meta SET v='3.0' WHERE k='schema_version'")
+	w.Close()
+	if _, err := UpdateAvailability(db, out); err == nil {
+		t.Fatal("an index of another major must not be updated in place")
+	}
+	if !NeedsBuild(db, out) {
+		t.Fatal("another major needs a full build")
+	}
+	_ = v2
+}

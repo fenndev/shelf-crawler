@@ -4,7 +4,10 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
+
+	shelfcrawler "github.com/fenndev/shelf-crawler"
 )
 
 // UpdateAvailability refreshes the copies / holds / wait of every holding in the published index from the working index,
@@ -22,6 +25,9 @@ func UpdateAvailability(src *sql.DB, out string) (int, error) {
 	}
 	defer dst.Close()
 	dst.SetMaxOpenConns(1)
+	if !sameMajor(dst) {
+		return 0, fmt.Errorf("the published index at %s has another schema major: a full export is needed", target)
+	}
 
 	// edition (reserve id) -> v2 edition id and work; library key -> v2 library id
 	ed := map[string][2]int{}
@@ -61,13 +67,7 @@ func UpdateAvailability(src *sql.DB, out string) (int, error) {
 		FROM avail a JOIN library l ON l.id=a.lib_id ORDER BY a.book_id, a.lib_id, a.rid`); err != nil {
 		return 0, err
 	}
-	score := func(a availRow) int64 {
-		s := a.owned.Int64
-		if a.always != 0 || a.avail.Int64 > 0 {
-			s += 1e6
-		}
-		return s
-	}
+	score := holdingScore
 	for rows.Next() {
 		var a availRow
 		var lkey string
@@ -142,6 +142,9 @@ func NeedsBuild(src *sql.DB, out string) bool {
 		return true
 	}
 	defer dst.Close()
+	if !sameMajor(dst) {
+		return true
+	}
 	var have, want sql.NullString
 	if dst.QueryRow("SELECT v FROM meta WHERE k='source_merged_at'").Scan(&have) != nil {
 		return true
@@ -151,4 +154,23 @@ func NeedsBuild(src *sql.DB, out string) bool {
 	dst.QueryRow("SELECT count(*) FROM library WHERE indexed=1").Scan(&libsDst)
 	src.QueryRow("SELECT count(*) FROM library WHERE crawled_at IS NOT NULL").Scan(&libsSrc)
 	return !want.Valid || want.String != have.String || libsDst != libsSrc
+}
+
+// holdingScore ranks a library's editions of one work for its holding row (contract section 6): always available first,
+// then the most copies free now, then the most copies owned.
+func holdingScore(a availRow) int64 {
+	var s int64
+	if a.always != 0 {
+		s += 1 << 50
+	}
+	return s + min(a.avail.Int64, 1<<20)<<25 + min(a.owned.Int64, 1<<24)
+}
+
+// sameMajor: does this index declare the schema major this crawler writes?
+func sameMajor(db *sql.DB) bool {
+	var v string
+	if db.QueryRow("SELECT v FROM meta WHERE k='schema_version'").Scan(&v) != nil {
+		return false
+	}
+	return strings.SplitN(v, ".", 2)[0] == strings.SplitN(shelfcrawler.SchemaVersion, ".", 2)[0]
 }

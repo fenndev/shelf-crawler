@@ -86,3 +86,14 @@ func TestAssignIDs(t *testing.T) {
 	r9 := AssignIDs([]Cluster{{Rids: []string{"a"}}, {Rids: []string{"b"}}, {Rids: []string{"c"}}, {Rids: []string{"d"}}}, anchor, r8.RidID)
 	check(t, "returns", r9, []int{5, 11, 9, 10}, map[int]*int{})
 }
+
+// An id whose anchor edition is gone goes to the cluster holding most of its editions, compared across all clusters,
+// not to the first cluster that holds any (the case the contract audit found).
+func TestOrphanGoesToMajority(t *testing.T) {
+	anchor := map[int]string{7: "gone"}
+	ridID := map[string]int{"a": 7, "b": 7, "c": 7}
+	r := AssignIDs([]Cluster{{Rids: []string{"a"}, Anchor: "a"}, {Rids: []string{"b", "c"}, Anchor: "b"}}, anchor, ridID)
+	if r.IDs[1] != 7 || r.IDs[0] == 7 {
+		t.Fatalf("ids %v: 7 should follow its two editions in the second cluster", r.IDs)
+	}
+}
