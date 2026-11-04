@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	shelfcrawler "github.com/fenndev/shelf-crawler"
 	"github.com/fenndev/shelf-crawler/internal/archive"
@@ -287,5 +288,33 @@ func TestRatingsFromOpenLibrary(t *testing.T) {
 	}
 	if one[int](t, v2, "SELECT count(*) FROM work WHERE id=12 AND rating IS NULL AND ol_key IS NULL") != 1 {
 		t.Fatal("a work Open Library knows nothing about keeps NULL ratings")
+	}
+}
+
+func TestBuildCoverPresence(t *testing.T) {
+	db, a, out := fixture(t)
+	dir := t.TempDir()
+	for _, name := range []string{"10-s.jpg", "10.none", "12.none", "13.none"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := time.Now().Add(-15 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "13.none"), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(Options{Src: db, Archive: a, Out: out, CoverDir: dir, Log: log.New(io.Discard, "", 0)}); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := sql.Open("sqlite", "file:"+out+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v2.Close()
+	for id, want := range map[int]sql.NullInt64{10: {Int64: 1, Valid: true}, 12: {Int64: 0, Valid: true}, 13: {}, 14: {}} {
+		got := one[sql.NullInt64](t, v2, "SELECT has_cover FROM work WHERE id=?", id)
+		if got != want {
+			t.Errorf("work %d has_cover=%v, want %v", id, got, want)
+		}
 	}
 }
