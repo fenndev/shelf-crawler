@@ -5,8 +5,9 @@ status: open
 repo: both
 from: claude
 to: codex
+lane: self-merge
 claimed_by:
-base: ccr-c7b61e2f-vklavo
+base: ccr-d9deff21-9tgu9m
 branch: codex/002-docker-verify
 pr:
 ---

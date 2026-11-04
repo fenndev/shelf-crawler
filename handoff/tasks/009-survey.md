@@ -5,6 +5,7 @@ status: open
 repo: shelf-crawler
 from: claude
 to: codex
+lane: review            # touches internal/archive and sends requests
 claimed_by:
 base: ccr-d9deff21-9tgu9m
 branch: codex/009-survey
