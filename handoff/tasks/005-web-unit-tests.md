@@ -1,14 +1,14 @@
 ---
 id: 005
 title: Unit tests for the web app's library logic (cookie, consortia, library search)
-status: claimed
+status: review
 repo: shelf
 from: claude
 to: codex
 claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/005-web-unit-tests
-pr:
+pr: https://github.com/fenndev/shelf/pull/3
 ---
 ## Goal
 `src/lib/server/libraries.js` decides which collections a visitor can borrow from and how libraries are found. It is only
