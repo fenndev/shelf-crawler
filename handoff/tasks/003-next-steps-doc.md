@@ -1,11 +1,11 @@
 ---
 id: 003
 title: Bring docs/next-steps.md up to date with steps 3 to 5
-status: open
+status: claimed
 repo: shelf-crawler
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/003-next-steps-doc
 pr:
