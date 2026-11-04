@@ -66,7 +66,20 @@ func Build(o Options) (st Stats, err error) {
 			return st, fmt.Errorf("registry: %w", err)
 		}
 	}
-	libs, byV1 := libraries(s, info, branches, reg, o.States, o.Kinds)
+	savedSlugs, err := o.Archive.LibrarySlugs()
+	if err != nil {
+		return st, err
+	}
+	libs, byV1 := libraries(s, info, branches, reg, o.States, o.Kinds, savedSlugs)
+	newSlugs := map[string]string{}
+	for _, x := range libs {
+		if _, ok := savedSlugs[slugKey(x)]; !ok {
+			newSlugs[slugKey(x)] = x.slug
+		}
+	}
+	if err := o.Archive.PutLibrarySlugs(newSlugs); err != nil {
+		return st, err
+	}
 
 	// works
 	works := clusterWorks(s.books)

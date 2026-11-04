@@ -318,3 +318,30 @@ func TestBuildCoverPresence(t *testing.T) {
 		}
 	}
 }
+
+func TestLibrarySlugsAreStable(t *testing.T) {
+	db, a, out := fixture(t)
+	v2 := build(t, db, a, out)
+	if s := one[string](t, v2, "SELECT slug FROM library WHERE key='anytime#43377'"); s != "anytime-bellingham-public-library" {
+		t.Fatalf("first slug %q", s)
+	}
+	v2.Close()
+	// the member is renamed, and another member now has its old name: the renamed one keeps its slug, the newcomer gets another
+	a.PutBranches("anytime", []byte(`{"items":[{"branchId":43377,"branchName":"Bellingham Public Library (Main)"},
+		{"branchId":50000,"branchName":"Bellingham Public Library"}]}`))
+	out2 := filepath.Join(filepath.Dir(out), "books2.db")
+	v2 = build(t, db, a, out2)
+	if s := one[string](t, v2, "SELECT slug FROM library WHERE key='anytime#43377'"); s != "anytime-bellingham-public-library" {
+		t.Errorf("renamed member's slug moved to %q", s)
+	}
+	if s := one[string](t, v2, "SELECT slug FROM library WHERE key='anytime#50000'"); s == "anytime-bellingham-public-library" {
+		t.Errorf("a recorded slug was given to another library")
+	}
+	// registry-only members are filed by consortium and name (their key carries the registry row number)
+	if k := slugKey(&lib{key: "anytime#r12", norm: "ferndale public library"}); k != "anytime#name:ferndale public library" {
+		t.Errorf("slugKey %q", k)
+	}
+	if k := slugKey(&lib{key: "anytime#h4509", norm: "kelso"}); k != "anytime#h4509" {
+		t.Errorf("slugKey %q", k)
+	}
+}
