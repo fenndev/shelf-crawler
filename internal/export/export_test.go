@@ -45,7 +45,10 @@ func fixture(t *testing.T) (*sql.DB, *archive.Archive, string) {
 		('whatcom','Whatcom County Library System','nwdlc',290,1,NULL,'whatcom county library system'),
 		('spl','Seattle Public Library','spl',1,0,NULL,'seattle public library')`)
 	a.PutLibraryInfo("anytime", []byte(`{"websiteId":290,"isConsortium":true,"accounts":[-1]}`))
+	a.PutLibraryInfo("tacoma", []byte(`{"websiteId":337,"isConsortium":false,"accounts":[-1]}`))
+	a.PutBranches("tacoma", []byte(`{"items":[{"branchId":1,"branchName":"Main Library"}]}`)) // buildings, not members
 	a.PutLibraryInfo("anytime-puyallup", []byte(`{"websiteId":290,"isConsortium":true,"accounts":[-1,98]}`))
+	a.PutBranches("anytime", []byte(`{"items":[{"branchId":43377,"branchName":"Bellingham Public Library","branchUrl":"https://www.bellinghampubliclibrary.org"}]}`))
 	books := []struct {
 		id                 int
 		title, author, rid string
@@ -148,6 +151,19 @@ func TestBuild(t *testing.T) {
 		UNION SELECT l.parent_id FROM library l JOIN mine ON l.id=mine.id WHERE l.parent_id IS NOT NULL)
 		SELECT count(*) FROM holding WHERE lib_id IN (SELECT id FROM mine)`, `["whatcom"]`).Scan(&got); err != nil || got != 1 {
 		t.Fatalf("whatcom borrowable holdings %d (%v)", got, err)
+	}
+	// a member known only from the consortium's branch list: a row under the consortium, borrowing its collection
+	if p := one[string](t, v2, "SELECT p.slug FROM library l JOIN library p ON p.id=l.parent_id WHERE l.slug='anytime-bellingham-public-library'"); p != "anytime" {
+		t.Fatalf("branch parent %s", p)
+	}
+	if k := one[string](t, v2, "SELECT key FROM library WHERE slug='anytime-bellingham-public-library'"); k != "anytime#43377" {
+		t.Fatalf("branch key %s", k)
+	}
+	if n := one[int](t, v2, "SELECT count(*) FROM library WHERE key LIKE 'tacoma#%'"); n != 0 {
+		t.Fatal("an ordinary library's branches must not become member libraries")
+	}
+	if k := one[string](t, v2, "SELECT kind FROM library WHERE slug='tacoma'"); k == "consortium" {
+		t.Fatal("tacoma is not a consortium")
 	}
 	if s := one[string](t, v2, "SELECT state FROM library WHERE slug='tacoma'"); s != "WA" {
 		t.Fatalf("state %s", s)

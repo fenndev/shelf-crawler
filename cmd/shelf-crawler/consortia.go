@@ -67,6 +67,65 @@ func (e *env) sameSite(site, key string) ([]dirLib, error) {
 	return out, rows.Err()
 }
 
+// memberKeys: every key Shelf knows for a member of this consortium: directory entries and archived library records that
+// share its websiteId, and indexed libraries. OverDrive publishes no list of member keys (the /branches list has names, not
+// keys), so a member's own key ("anytime-puyallup") is known only once someone adds it or the directory lists it.
+func (e *env) memberKeys(site, root string) ([]dirLib, error) {
+	out, err := e.sameSite(site, root)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{root: true}
+	for _, d := range out {
+		seen[d.key] = true
+	}
+	info, err := e.a.LibraryInfo()
+	if err != nil {
+		return nil, err
+	}
+	for k, raw := range info {
+		var a overdrive.LibraryAccounts
+		if !seen[k] && json.Unmarshal(raw, &a) == nil && a.Site() == site {
+			out = append(out, dirLib{key: k, name: a.Name})
+			seen[k] = true
+		}
+	}
+	return out, nil
+}
+
+// checkBranches fetches a consortium's member libraries, logs who joined or left since the last check, and archives the list
+// (the v2 index gives each member a library row under its consortium).
+func (e *env) checkBranches(root, name string) {
+	raw, now, err := overdrive.Branches(e.ctx, e.od, root)
+	if err != nil {
+		logger.Printf("consortia: %s branches: %v", root, err)
+		return
+	}
+	old := map[int]string{}
+	if prev, err := e.a.Branches(); err == nil {
+		if b, ok := prev[root]; ok {
+			list, _ := overdrive.ParseBranches(b)
+			for _, x := range list {
+				old[x.ID] = x.Name
+			}
+		}
+	}
+	cur := map[int]bool{}
+	for _, x := range now {
+		cur[x.ID] = true
+		if _, ok := old[x.ID]; !ok && len(old) > 0 {
+			logger.Printf("consortia: %s joined %s", x.Name, name)
+		}
+	}
+	for id, n := range old {
+		if !cur[id] {
+			logger.Printf("consortia: %s left %s", n, name)
+		}
+	}
+	logger.Printf("consortia: %s (%s) has %d member libraries", name, root, len(now))
+	e.a.PutBranches(root, raw)
+}
+
 // consortiumOf: the key of the consortium a member belongs to ("" when key is not a member, or none is found).
 func (e *env) consortiumOf(key string) (string, error) {
 	a, ok := e.accounts(key)
@@ -76,7 +135,7 @@ func (e *env) consortiumOf(key string) (string, error) {
 	if err := e.ensureDirectory(); err != nil {
 		return "", err
 	}
-	sibs, err := e.sameSite(a.Site(), key)
+	sibs, err := e.memberKeys(a.Site(), key)
 	if err != nil {
 		return "", err
 	}
@@ -153,9 +212,13 @@ func (e *env) consortia(apply bool) error {
 		if err != nil {
 			return err
 		}
-		members, err := e.sameSite(ra.Site(), root)
+		e.checkBranches(root, ra.Name)
+		members, err := e.memberKeys(ra.Site(), root)
 		if err != nil {
 			return err
+		}
+		if len(members) == 0 {
+			fmt.Printf("%-26s %-26s %9s %9d %7s  %s\n", "(no member keys known)", root, "", pn, "", "members borrow the shared collection")
 		}
 		for _, m := range members {
 			if a, ok := e.accounts(m.key); ok && a.IsConsortiumRoot() {

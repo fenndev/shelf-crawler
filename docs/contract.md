@@ -106,6 +106,13 @@ member key adds its consortium first, and a member is crawled only while its ebo
 (it has Advantage titles of its own). `shelf-crawler consortia` re-checks every member weekly and records each comparison
 (archive table `member_check`).
 
+Member libraries: OverDrive publishes a consortium's members as `/libraries/<key>/branches` (names and websites, no keys;
+81 for Washington Anytime), and the Libby directory does not list member keys at all. Each branch becomes a `library` row
+with `parent_id` = the consortium, `key` = `<consortium key>#<branchId>`, slug `<consortium key>-<branch name>` (e.g.
+`anytime-bellingham-public-library`), so a visitor can pick their own library and borrow the shared collection. The list is
+re-fetched at each weekly check and joins and departures are logged. A member's own key (`anytime-puyallup`), needed to see
+its Advantage titles, is known only when someone adds it or the directory lists it; such keys are compared as above.
+
 The web app computes this set once per request (it is a handful of ids) and uses it everywhere below as `:libs`. When it shows
 which library holds a book, a holding at an ancestor is shown under the visitor's own library name ("via WA Anytime"). A library
 with `indexed = 0` and no indexed ancestor holds nothing yet; the picker should say so rather than hide it.

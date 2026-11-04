@@ -79,6 +79,9 @@ github.com/fenndev/shelf (SvelteKit); this repository is the crawler and databas
   collection) instead of `anytime-puyallup`. Members are crawled only when they show more ebooks than the consortium
   (`consortia`, weekly from `run`; `add` applies the same rule). An existing index that still has `anytime-puyallup` drops
   it at the first weekly check after `anytime` is added, unless Puyallup has titles of its own.
+  Checked live: `anytime-puyallup` shows 70,899 ebooks, the same as `anytime`, so it is not crawled. Anytime's 81 member
+  libraries come from its `/branches` list and each gets a library row (a Bellingham visitor borrows 69,622 works).
+  OverDrive publishes no list of member keys, so Advantage collections of members nobody has added stay unknown.
 
 ## Constraints
 * **Goodreads** stopped issuing API keys in 2020; scraping breaks its terms. **Amazon/Kindle** reviews have no open API.

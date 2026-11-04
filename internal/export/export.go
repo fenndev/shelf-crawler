@@ -53,7 +53,11 @@ func Build(o Options) (st Stats, err error) {
 	if err != nil {
 		return st, err
 	}
-	libs, byV1 := libraries(s, info, o.States, o.Kinds)
+	branches, err := o.Archive.Branches()
+	if err != nil {
+		return st, err
+	}
+	libs, byV1 := libraries(s, info, branches, o.States, o.Kinds)
 
 	// works
 	works := clusterWorks(s.books)

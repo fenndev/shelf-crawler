@@ -21,6 +21,7 @@ type lib struct {
 	crawledAt, availAt          sql.NullString
 	nWorks                      int
 	indexed                     bool
+	branchSlug                  string
 }
 
 var reSlugChars = regexp.MustCompile(`[^a-z0-9]+`)
@@ -33,7 +34,7 @@ func Slug(key string) string {
 // libraries: every indexed library (v1 order, keeping its slug) then every directory entry (key order), with consortium
 // parents found from the archived /libraries/<key> records: keys sharing a websiteId share a collection; the key whose
 // accounts are exactly [-1] is the consortium itself, keys flagged as consortium with an Advantage account are its members.
-func libraries(s *src, info map[string]json.RawMessage, states, kinds map[string]string) ([]*lib, map[int]*lib) {
+func libraries(s *src, info, branches map[string]json.RawMessage, states, kinds map[string]string) ([]*lib, map[int]*lib) {
 	var out []*lib
 	byKey := map[string]*lib{}
 	byV1 := map[int]*lib{}
@@ -79,6 +80,33 @@ func libraries(s *src, info map[string]json.RawMessage, states, kinds map[string
 		out = append(out, x)
 		byKey[k] = x
 	}
+	// consortium members from the consortium's /branches list (they have no key of their own: key = "<consortium>#<branchId>")
+	branchParent := map[*lib]string{}
+	var roots []string
+	for k := range branches {
+		roots = append(roots, k)
+	}
+	sort.Strings(roots)
+	for _, root := range roots {
+		var r overdrive.LibraryAccounts
+		if _, ok := byKey[root]; !ok || json.Unmarshal(info[root], &r) != nil || !r.IsConsortiumRoot() {
+			continue // only a consortium's branches are member libraries; an ordinary library's are its buildings
+		}
+		list, err := overdrive.ParseBranches(branches[root])
+		if err != nil {
+			continue
+		}
+		for _, b := range list {
+			k := fmt.Sprintf("%s#%d", root, b.ID)
+			if _, ok := byKey[k]; ok || b.Name == "" {
+				continue
+			}
+			x := &lib{v1: -1, key: k, name: b.Name, norm: text.NormKey(b.Name), home: b.URL, site: root, branchSlug: Slug(root + "-" + b.Name)}
+			out = append(out, x)
+			byKey[k] = x
+			branchParent[x] = root
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if (a.v1 >= 0) != (b.v1 >= 0) {
@@ -93,6 +121,9 @@ func libraries(s *src, info map[string]json.RawMessage, states, kinds map[string
 		x.id = i + 1
 		if x.slug == "" {
 			base := Slug(x.key)
+			if x.branchSlug != "" {
+				base = x.branchSlug
+			}
 			if base == "" {
 				base = "library"
 			}
@@ -112,6 +143,11 @@ func libraries(s *src, info map[string]json.RawMessage, states, kinds map[string
 		}
 	}
 
+	for x, root := range branchParent {
+		p := byKey[root]
+		x.parent = p.id
+		p.kind = "consortium"
+	}
 	// consortia
 	type acct struct {
 		site       string
@@ -154,7 +190,7 @@ func libraries(s *src, info map[string]json.RawMessage, states, kinds map[string
 		var parent *lib
 		for _, x := range g {
 			a := accts[x]
-			if a.known && len(a.accounts) == 1 && a.accounts[0] == -1 {
+			if a.known && a.consortium && len(a.accounts) == 1 && a.accounts[0] == -1 {
 				if parent == nil || (x.v1 >= 0 && parent.v1 < 0) || ((x.v1 >= 0) == (parent.v1 >= 0) && len(x.key) < len(parent.key)) {
 					parent = x
 				}

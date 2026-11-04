@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS library_info(key TEXT PRIMARY KEY, fetched TEXT NOT N
 CREATE TABLE IF NOT EXISTS work_anchor(id INTEGER PRIMARY KEY, rid TEXT NOT NULL, created TEXT NOT NULL);
 -- ... and the id each edition belonged to at the last build
 CREATE TABLE IF NOT EXISTS work_rid(rid TEXT PRIMARY KEY, id INTEGER NOT NULL) WITHOUT ROWID;
+-- a consortium's member libraries (/libraries/<key>/branches: names and websites, no keys of their own), latest answer
+CREATE TABLE IF NOT EXISTS library_branches(key TEXT PRIMARY KEY, fetched TEXT NOT NULL, body BLOB) WITHOUT ROWID;
 -- consortium member checks: a member's ebook count against its consortium's (more = it has Advantage titles of its own)
 CREATE TABLE IF NOT EXISTS member_check(key TEXT NOT NULL, parent TEXT NOT NULL, at TEXT NOT NULL, ebooks INTEGER,
   parent_ebooks INTEGER, PRIMARY KEY(key, at)) WITHOUT ROWID;
@@ -684,4 +686,27 @@ func (a *Archive) LastMemberCheckAt() string {
 	var s sql.NullString
 	a.DB.QueryRow("SELECT max(at) FROM member_check").Scan(&s)
 	return s.String
+}
+
+// PutBranches stores a consortium's raw /branches answer (the latest one; changes are logged by the caller).
+func (a *Archive) PutBranches(key string, body []byte) error {
+	_, err := a.DB.Exec("INSERT OR REPLACE INTO library_branches VALUES(?,?,?)", key, Now(), Pack(body))
+	return err
+}
+
+// Branches: raw /branches answers by consortium key.
+func (a *Archive) Branches() (map[string]json.RawMessage, error) {
+	rows, err := a.DB.Query("SELECT key, body FROM library_branches")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]json.RawMessage{}
+	for rows.Next() {
+		var k string
+		var b []byte
+		rows.Scan(&k, &b)
+		out[k] = Unpack(b)
+	}
+	return out, rows.Err()
 }

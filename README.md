@@ -56,6 +56,8 @@ The web app mounts the same volume (it reads `books.db`, writes `covers/`). See 
   shows that collection plus any Advantage titles it bought for its own patrons, so it is crawled only when its ebook count
   is higher than the consortium's. `add` applies this to any member key (adding the consortium first), and `consortia`
   re-checks every member weekly (from `run`), keeping each comparison in the archive (`member_check`).
+  The consortium's member libraries come from its `/branches` list (no keys of their own) and get library rows under it,
+  so visitors can pick their own library; the list is re-checked weekly and changes are logged.
 * **Archive** (`internal/archive`): raw responses, append-only, zlib JSON. A title or ISBN asked once is never asked again
   (including "not found"). Full crawls mark listings they no longer see as withdrawn; availability changes are kept as history.
   The format is the one the original Python pipeline wrote, so its archives (and its `enrich.jsonl`) carry over.

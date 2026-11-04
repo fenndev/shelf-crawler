@@ -176,8 +176,11 @@ func EbookCount(ctx context.Context, c *Client, key string) (int, error) {
 	return n, nil
 }
 
-// IsConsortiumRoot: the record of a consortium's shared collection (accounts exactly [-1]).
-func (a LibraryAccounts) IsConsortiumRoot() bool { return len(a.Accounts) == 1 && a.Accounts[0] == -1 }
+// IsConsortiumRoot: the record of a consortium's shared collection: flagged as a consortium, accounts exactly [-1].
+// (An ordinary library also has accounts [-1], its only collection; its /branches are its buildings, not members.)
+func (a LibraryAccounts) IsConsortiumRoot() bool {
+	return a.IsConsortium && len(a.Accounts) == 1 && a.Accounts[0] == -1
+}
 
 // Site is the websiteId as text ("" when absent); libraries sharing it share a collection.
 func (a LibraryAccounts) Site() string {
@@ -199,4 +202,29 @@ type LibraryAccounts struct {
 	IsConsortium bool   `json:"isConsortium"`
 	Accounts     []int  `json:"accounts"`
 	Name         string `json:"name"`
+}
+
+// Branch is one member library of a consortium (from /libraries/<key>/branches).
+type Branch struct {
+	ID   int    `json:"branchId"`
+	Name string `json:"branchName"`
+	URL  string `json:"branchUrl"`
+}
+
+// Branches fetches a consortium's member libraries (one request); raw is what the archive keeps.
+func Branches(ctx context.Context, c *Client, key string) (raw []byte, list []Branch, err error) {
+	if raw, err = c.Get(ctx, "/libraries/"+url.PathEscape(key)+"/branches", nil, 2); err != nil {
+		return nil, nil, err
+	}
+	list, err = ParseBranches(raw)
+	return raw, list, err
+}
+
+// ParseBranches reads an archived /branches answer.
+func ParseBranches(raw []byte) ([]Branch, error) {
+	var p struct {
+		Items []Branch `json:"items"`
+	}
+	err := json.Unmarshal(raw, &p)
+	return p.Items, err
 }
