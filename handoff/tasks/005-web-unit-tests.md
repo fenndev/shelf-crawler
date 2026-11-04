@@ -1,7 +1,7 @@
 ---
 id: 005
 title: Unit tests for the web app's library logic (cookie, consortia, library search)
-status: review
+status: merged
 repo: shelf
 from: claude
 to: codex

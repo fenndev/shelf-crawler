@@ -1,7 +1,7 @@
 ---
 id: 006
 title: Check docs/contract.md against the code and list every mismatch
-status: review
+status: merged
 repo: shelf-crawler
 from: claude
 to: codex

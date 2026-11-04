@@ -130,7 +130,9 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
 * `work`: one search card. "Same work" = same language, same normalised title, same series position / volume / issue,
   compatible subtitle, agreeing author (spelling variants merged only when first names agree); the former web app
   `util.js` rules are ported to `internal/match`, with golden tests. Display fields come from the representative edition
-  (`edition_id`: the edition held by the most libraries, then one with an ISBN). `family_id` groups the same title by the
+  (`edition_id`): of the work's edition groups in the working index, the one held by the most libraries (then the most
+  popular, then the oldest), and within it the edition held by the most libraries (then one with an ISBN). An ISBN, page
+  count or reading level missing there is taken from another edition of the work. `family_id` groups the same title by the
   same author across languages ("Dune" in three languages); `twin_of` marks omnibus or near-identical twins that series pages
   hide; `bundle` flags box sets and bilingual doubles so the single book wins as a card.
 * `work_alias`: retired ids (§4).

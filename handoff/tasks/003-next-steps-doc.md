@@ -1,7 +1,7 @@
 ---
 id: 003
 title: Bring docs/next-steps.md up to date with steps 3 to 5
-status: review
+status: merged
 repo: shelf-crawler
 from: claude
 to: codex

@@ -1,7 +1,7 @@
 ---
 id: 004
 title: Remove dead code left in the web app after the move to v2
-status: review
+status: merged
 repo: shelf
 from: claude
 to: codex

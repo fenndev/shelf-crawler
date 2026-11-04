@@ -1,7 +1,7 @@
 ---
 id: 001
 title: Stop a crawl at the first budget refusal instead of skipping pages
-status: review
+status: merged
 repo: shelf-crawler
 from: claude
 to: codex
