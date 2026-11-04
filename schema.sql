@@ -1,4 +1,4 @@
--- Shelf search index, schema v2.0: the contract between shelf-crawler (sole writer) and the Shelf web app (read-only reader).
+-- Shelf search index, schema v2.1: the contract between shelf-crawler (sole writer) and the Shelf web app (read-only reader).
 -- Rules, guarantees and query patterns are in docs/contract.md; this file is the authoritative table layout.
 -- Any change here is a contract change: additive changes bump the minor version, anything else bumps the major (see contract.md §2).
 --
@@ -8,7 +8,7 @@
 -- ------------------------------------------------------------------ meta
 -- Required keys: schema_version, built_at, version. See contract.md §3 for every key.
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
-INSERT OR IGNORE INTO meta(k, v) VALUES('schema_version', '2.0');
+INSERT OR IGNORE INTO meta(k, v) VALUES('schema_version', '2.1');
 
 -- ------------------------------------------------------------------ libraries
 -- Every library a visitor can pick, crawled or not (the Libby directory is folded in; there is no library_directory table).
@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS library(
   parent_id INTEGER REFERENCES library(id),  -- consortium this library belongs to (NULL: none)
   state TEXT,                       -- two-letter postal code, NULL when unknown
   country TEXT NOT NULL DEFAULT 'US',
+  city TEXT, zip TEXT,              -- 2.1: from the national registry (NULL when unknown)
+  lat REAL, lon REAL,               -- 2.1: coordinates, for "libraries near me" (NULL when unknown)
   site TEXT,                        -- host for https://<site>.overdrive.com/media/<tid>
   home TEXT,                        -- the library's own website
   indexed INTEGER NOT NULL DEFAULT 0,    -- 1 = its own collection is crawled and its holdings are in this file
@@ -34,6 +36,7 @@ CREATE TABLE IF NOT EXISTS library(
   UNIQUE(source, key));
 CREATE INDEX IF NOT EXISTS library_parent ON library(parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS library_state ON library(state, kind);
+CREATE INDEX IF NOT EXISTS library_zip ON library(zip) WHERE zip IS NOT NULL;
 
 -- ------------------------------------------------------------------ works and editions
 -- A work is one search result card: all editions that are "the same book in the same language" (same normalised title,

@@ -14,6 +14,7 @@ import (
 	shelfcrawler "github.com/fenndev/shelf-crawler"
 	"github.com/fenndev/shelf-crawler/internal/archive"
 	"github.com/fenndev/shelf-crawler/internal/match"
+	"github.com/fenndev/shelf-crawler/internal/registry"
 	"github.com/fenndev/shelf-crawler/internal/text"
 )
 
@@ -57,7 +58,13 @@ func Build(o Options) (st Stats, err error) {
 	if err != nil {
 		return st, err
 	}
-	libs, byV1 := libraries(s, info, branches, o.States, o.Kinds)
+	var reg []registry.Entry
+	if b := o.Archive.Registry(); b != nil {
+		if reg, err = registry.Parse(b); err != nil {
+			return st, fmt.Errorf("registry: %w", err)
+		}
+	}
+	libs, byV1 := libraries(s, info, branches, reg, o.States, o.Kinds)
 
 	// works
 	works := clusterWorks(s.books)
@@ -229,9 +236,9 @@ func Build(o Options) (st Stats, err error) {
 
 	for _, l := range libs {
 		l.indexed = l.v1 >= 0 && (l.crawledAt.Valid || libHasRows[l.id])
-		w.exec(`INSERT INTO library(id,slug,source,key,name,norm,kind,parent_id,state,country,site,home,indexed,n_works,crawled_at,avail_at)
-			VALUES(?,?,'overdrive',?,?,?,?,?,?,'US',?,?,?,0,?,?)`, l.id, l.slug, l.key, l.name, l.norm, l.kind, nzInt(l.parent), nz(l.state),
-			nz(l.site), nz(l.home), b2i(l.indexed), l.crawledAt, l.availAt)
+		w.exec(`INSERT INTO library(id,slug,source,key,name,norm,kind,parent_id,state,country,city,zip,lat,lon,site,home,indexed,n_works,crawled_at,avail_at)
+			VALUES(?,?,'overdrive',?,?,?,?,?,?,'US',?,?,?,?,?,?,?,0,?,?)`, l.id, l.slug, l.key, l.name, l.norm, l.kind, nzInt(l.parent), nz(l.state),
+			nz(l.city), nz(l.zip), l.lat, l.lon, nz(l.site), nz(l.home), b2i(l.indexed), l.crawledAt, l.availAt)
 	}
 	// editions
 	edID := map[string]int{}

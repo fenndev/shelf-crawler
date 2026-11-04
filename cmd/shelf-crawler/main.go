@@ -11,6 +11,7 @@
 //	shelf-crawler details                         reading levels (OverDrive) + page counts (Open Library), never asked twice
 //	shelf-crawler similar                         refit the similar-books model on every work
 //	shelf-crawler rebuild [--out PATH]            rebuild books.db from the archive with no network at all, then export
+//	shelf-crawler registry FILE                   import the national library list (locations, types; see internal/registry)
 //	shelf-crawler export                          publish the v2 index (docs/contract.md) from books.db + the archive, no network
 //	shelf-crawler directory                       re-download Libby's library directory (~550 requests)
 //	shelf-crawler consortia [--apply]             compare consortium members with their shared collection; --apply crawls
@@ -25,10 +26,13 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -41,6 +45,7 @@ import (
 	"github.com/fenndev/shelf-crawler/internal/archive"
 	"github.com/fenndev/shelf-crawler/internal/index"
 	"github.com/fenndev/shelf-crawler/internal/overdrive"
+	"github.com/fenndev/shelf-crawler/internal/registry"
 )
 
 var logger = log.New(os.Stdout, "", log.LstdFlags)
@@ -79,7 +84,7 @@ func lock(dir string) *os.File {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|export|directory|consortia|list|run [args]")
+	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|registry|export|directory|consortia|list|run [args]")
 	os.Exit(2)
 }
 
@@ -160,6 +165,11 @@ func main() {
 	case "consortia":
 		defer lock(cfg.data).Close()
 		check(e.consortia(*apply))
+	case "registry":
+		if len(pos) == 0 {
+			usage()
+		}
+		check(importRegistry(a, pos[0]))
 	case "export":
 		defer lock(cfg.data).Close()
 		check(e.export())
@@ -398,6 +408,7 @@ func (e *env) run() {
 			logger.Printf("%s: %v", name, err)
 		}
 	}
+	e.defaultRegistry()
 	job("seed", func() error { return e.seed(list, false) }) // already-indexed keys are skipped
 	if e.memberCheckDue() {
 		job("consortia", func() error { return e.consortia(true) })
@@ -437,4 +448,52 @@ func nextRun(now time.Time, at string) time.Time {
 		next = next.AddDate(0, 0, 1)
 	}
 	return next
+}
+
+// importRegistry stores the national library list (plain or gzipped JSON) in the archive.
+func importRegistry(a *archive.Archive, path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if strings.HasSuffix(path, ".gz") {
+		z, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return err
+		}
+		if b, err = io.ReadAll(z); err != nil {
+			return err
+		}
+	}
+	entries, err := registry.Parse(b)
+	if err != nil {
+		return err
+	}
+	if err := a.PutRegistry(b); err != nil {
+		return err
+	}
+	own := 0
+	for _, x := range entries {
+		if x.Own() {
+			own++
+		}
+	}
+	logger.Printf("registry: %d libraries imported from %s (%d OverDrive sites with their own collection)", len(entries), path, own)
+	return nil
+}
+
+// defaultRegistry: the list shipped with the crawler (REGISTRY_FILE overrides), imported when the archive has none.
+func (e *env) defaultRegistry() {
+	if e.a.Registry() != nil {
+		return
+	}
+	p := getenv("REGISTRY_FILE", "/registry/us-ebook-libraries.json.gz")
+	if _, err := os.Stat(p); err != nil {
+		p = filepath.Join("registry", "us-ebook-libraries.json.gz")
+	}
+	if _, err := os.Stat(p); err == nil {
+		if err := importRegistry(e.a, p); err != nil {
+			logger.Printf("registry: %v", err)
+		}
+	}
 }

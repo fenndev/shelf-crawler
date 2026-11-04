@@ -48,6 +48,12 @@ func fixture(t *testing.T) (*sql.DB, *archive.Archive, string) {
 	a.PutLibraryInfo("tacoma", []byte(`{"websiteId":337,"isConsortium":false,"accounts":[-1]}`))
 	a.PutBranches("tacoma", []byte(`{"items":[{"branchId":1,"branchName":"Main Library"}]}`)) // buildings, not members
 	a.PutLibraryInfo("anytime-puyallup", []byte(`{"websiteId":290,"isConsortium":true,"accounts":[-1,98]}`))
+	a.PutRegistry([]byte(`{"libraries":[
+		{"name":"Tacoma Public Library","city":"Tacoma","state":"WA","zip":"98402","latitude":47.25,"longitude":-122.44,"type":"public","overdrive_libby":true,"overdrive_key":"tacoma"},
+		{"name":"Washington Anytime Library","city":"Bellingham","state":"WA","type":"consortium","overdrive_libby":true,"overdrive_key":"anytime"},
+		{"name":"Kelso Public Library (WA)","city":"Kelso","state":"WA","zip":"98626","type":"public","overdrive_libby":true,"overdrive_key":"anytime","overdrive_via_consortium":"Washington Anytime Library","hoopla_library_id":4509},
+		{"name":"Bellingham Public Library","city":"Bellingham","state":"WA","type":"public","overdrive_libby":true,"overdrive_key":"anytime","overdrive_via_consortium":"Washington Anytime Library"},
+		{"name":"Hoopla Only Library","state":"WA","type":"public","overdrive_libby":false,"overdrive_key":"","hoopla":true}]}`))
 	a.PutBranches("anytime", []byte(`{"items":[{"branchId":43377,"branchName":"Bellingham Public Library","branchUrl":"https://www.bellinghampubliclibrary.org"}]}`))
 	books := []struct {
 		id                 int
@@ -133,24 +139,35 @@ func TestBuild(t *testing.T) {
 	if k := one[string](t, v2, "SELECT kind FROM library WHERE slug='anytime'"); k != "consortium" {
 		t.Fatalf("anytime kind %s", k)
 	}
-	for _, m := range []string{"anytime-puyallup", "whatcom"} {
+	for _, m := range []string{"anytime-puyallup"} {
 		if p := one[string](t, v2, "SELECT p.slug FROM library l JOIN library p ON p.id=l.parent_id WHERE l.slug=?", m); p != "anytime" {
 			t.Fatalf("%s parent %s", m, p)
 		}
 	}
-	if n := one[int](t, v2, "SELECT count(*) FROM library WHERE slug='spl' AND parent_id IS NULL AND indexed=0"); n != 1 {
-		t.Fatal("spl should be a directory-only library without a parent")
+	// with a registry the list is the US registry: spl (directory only, not in it) and Hoopla-only libraries are left out
+	if n := one[int](t, v2, "SELECT count(*) FROM library WHERE slug='spl' OR name='Hoopla Only Library'"); n != 0 {
+		t.Fatal("libraries outside the registry should be left out")
+	}
+	if c := one[string](t, v2, "SELECT city||' '||zip||' '||lat FROM library WHERE slug='tacoma'"); c != "Tacoma 98402 47.25" {
+		t.Fatalf("tacoma location %q", c)
+	}
+	// a registry member matching a branch row enriches it; one without a branch row gets its own row under the consortium
+	if c := one[string](t, v2, "SELECT city FROM library WHERE slug='anytime-bellingham-public-library'"); c != "Bellingham" {
+		t.Fatalf("branch not enriched: %q", c)
+	}
+	if p := one[string](t, v2, "SELECT p.slug||' '||l.key FROM library l JOIN library p ON p.id=l.parent_id WHERE l.name='Kelso Public Library'"); p != "anytime anytime#h4509" {
+		t.Fatalf("registry member %q", p)
 	}
 	// the member keeps only its Advantage title
 	if n := one[int](t, v2, "SELECT count(*) FROM holding h JOIN library l ON l.id=h.lib_id WHERE l.slug='anytime-puyallup'"); n != 1 {
 		t.Fatalf("member holdings %d, want 1 (Carmilla)", n)
 	}
-	// the contract's "collections I can borrow from" query: whatcom (not crawled) inherits the consortium's Dracula
+	// the contract's "collections I can borrow from" query: Kelso (not crawled) inherits the consortium's Dracula
 	var got int
 	if err := v2.QueryRow(`WITH RECURSIVE mine(id) AS (SELECT id FROM library WHERE slug IN (SELECT value FROM json_each(?))
 		UNION SELECT l.parent_id FROM library l JOIN mine ON l.id=mine.id WHERE l.parent_id IS NOT NULL)
-		SELECT count(*) FROM holding WHERE lib_id IN (SELECT id FROM mine)`, `["whatcom"]`).Scan(&got); err != nil || got != 1 {
-		t.Fatalf("whatcom borrowable holdings %d (%v)", got, err)
+		SELECT count(*) FROM holding WHERE lib_id IN (SELECT id FROM mine)`, `["anytime-kelso-public-library"]`).Scan(&got); err != nil || got != 1 {
+		t.Fatalf("kelso borrowable holdings %d (%v)", got, err)
 	}
 	// a member known only from the consortium's branch list: a row under the consortium, borrowing its collection
 	if p := one[string](t, v2, "SELECT p.slug FROM library l JOIN library p ON p.id=l.parent_id WHERE l.slug='anytime-bellingham-public-library'"); p != "anytime" {

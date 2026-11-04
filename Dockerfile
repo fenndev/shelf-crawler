@@ -8,6 +8,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /shelf-crawler ./cmd/sh
 
 FROM gcr.io/distroless/static-debian12
 COPY --from=build /shelf-crawler /shelf-crawler
+COPY registry /registry
 ENV SHELF_DATA=/data
 VOLUME /data
 ENTRYPOINT ["/shelf-crawler"]

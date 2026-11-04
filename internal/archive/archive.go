@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS work_anchor(id INTEGER PRIMARY KEY, rid TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS work_rid(rid TEXT PRIMARY KEY, id INTEGER NOT NULL) WITHOUT ROWID;
 -- a consortium's member libraries (/libraries/<key>/branches: names and websites, no keys of their own), latest answer
 CREATE TABLE IF NOT EXISTS library_branches(key TEXT PRIMARY KEY, fetched TEXT NOT NULL, body BLOB) WITHOUT ROWID;
+-- the national library registry (a JSON list with locations and types, imported by shelf-crawler registry FILE)
+CREATE TABLE IF NOT EXISTS registry(name TEXT PRIMARY KEY, imported TEXT NOT NULL, body BLOB NOT NULL) WITHOUT ROWID;
 -- consortium member checks: a member's ebook count against its consortium's (more = it has Advantage titles of its own)
 CREATE TABLE IF NOT EXISTS member_check(key TEXT NOT NULL, parent TEXT NOT NULL, at TEXT NOT NULL, ebooks INTEGER,
   parent_ebooks INTEGER, PRIMARY KEY(key, at)) WITHOUT ROWID;
@@ -709,4 +711,19 @@ func (a *Archive) Branches() (map[string]json.RawMessage, error) {
 		out[k] = Unpack(b)
 	}
 	return out, rows.Err()
+}
+
+// PutRegistry stores the national library registry (replacing an earlier import).
+func (a *Archive) PutRegistry(body []byte) error {
+	_, err := a.DB.Exec("INSERT OR REPLACE INTO registry VALUES('us', ?, ?)", Now(), Pack(body))
+	return err
+}
+
+// Registry returns the imported registry JSON (nil when none).
+func (a *Archive) Registry() []byte {
+	var b []byte
+	if a.DB.QueryRow("SELECT body FROM registry WHERE name='us'").Scan(&b) != nil {
+		return nil
+	}
+	return Unpack(b)
 }

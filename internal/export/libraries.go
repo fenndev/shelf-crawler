@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/fenndev/shelf-crawler/internal/overdrive"
+	"github.com/fenndev/shelf-crawler/internal/registry"
 	"github.com/fenndev/shelf-crawler/internal/text"
 )
 
@@ -22,6 +23,21 @@ type lib struct {
 	nWorks                      int
 	indexed                     bool
 	branchSlug                  string
+	city, zip                   string
+	lat, lon                    *float64
+	inRegistry                  bool
+}
+
+func (x *lib) locate(e registry.Entry) {
+	x.inRegistry = true
+	x.city, x.zip, x.state = e.Str(e.City), e.Str(e.Zip), e.Str(e.State)
+	x.lat, x.lon = e.Lat, e.Lon
+	if x.kind == "" || x.kind == "unknown" {
+		x.kind = e.Kind()
+	}
+	if x.home == "" {
+		x.home = e.Str(e.Website)
+	}
 }
 
 var reSlugChars = regexp.MustCompile(`[^a-z0-9]+`)
@@ -34,7 +50,7 @@ func Slug(key string) string {
 // libraries: every indexed library (v1 order, keeping its slug) then every directory entry (key order), with consortium
 // parents found from the archived /libraries/<key> records: keys sharing a websiteId share a collection; the key whose
 // accounts are exactly [-1] is the consortium itself, keys flagged as consortium with an Advantage account are its members.
-func libraries(s *src, info, branches map[string]json.RawMessage, states, kinds map[string]string) ([]*lib, map[int]*lib) {
+func libraries(s *src, info, branches map[string]json.RawMessage, reg []registry.Entry, states, kinds map[string]string) ([]*lib, map[int]*lib) {
 	var out []*lib
 	byKey := map[string]*lib{}
 	byV1 := map[int]*lib{}
@@ -107,6 +123,61 @@ func libraries(s *src, info, branches map[string]json.RawMessage, states, kinds 
 			branchParent[x] = root
 		}
 	}
+	// the national registry: locations and types for libraries with their own collection, and rows for consortium members
+	// (matched by name to the consortium's branch rows, else added). With a registry, the library list is the US: directory
+	// entries it does not know (other countries, sites not live) are left out.
+	if len(reg) > 0 {
+		for _, e := range reg {
+			if !e.Own() {
+				continue
+			}
+			x, ok := byKey[e.Key]
+			if !ok {
+				x = &lib{v1: -1, key: e.Key, name: registry.CleanName(e.Name), site: e.Key}
+				x.norm = text.NormKey(x.name)
+				out = append(out, x)
+				byKey[e.Key] = x
+			}
+			x.locate(e)
+		}
+		byNorm := map[string]*lib{}
+		for x, root := range branchParent {
+			byNorm[root+"|"+text.NormKey(x.name)] = x
+		}
+		for i, e := range reg {
+			if !e.Member() {
+				continue
+			}
+			if _, ok := byKey[e.Key]; !ok {
+				continue // its consortium is not a known OverDrive site
+			}
+			name := registry.CleanName(e.Name)
+			x, ok := byNorm[e.Key+"|"+text.NormKey(name)]
+			if !ok {
+				id := fmt.Sprintf("r%d", i)
+				if e.HooplaID != nil {
+					id = fmt.Sprintf("h%d", *e.HooplaID)
+				}
+				k := e.Key + "#" + id
+				x = &lib{v1: -1, key: k, name: name, norm: text.NormKey(name), site: e.Key, branchSlug: Slug(e.Key + "-" + name)}
+				out = append(out, x)
+				byKey[k] = x
+				branchParent[x] = e.Key
+				byNorm[e.Key+"|"+x.norm] = x
+			}
+			x.locate(e)
+		}
+		kept := out[:0]
+		for _, x := range out {
+			_, branch := branchParent[x]
+			if x.v1 >= 0 || x.inRegistry || (branch && byKey[branchParent[x]].inRegistry) {
+				kept = append(kept, x)
+			} else {
+				delete(byKey, x.key)
+			}
+		}
+		out = kept
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if (a.v1 >= 0) != (b.v1 >= 0) {
@@ -136,15 +207,22 @@ func libraries(s *src, info, branches map[string]json.RawMessage, states, kinds 
 		if x.site == "" {
 			x.site = x.key
 		}
-		x.state = states[x.key]
-		x.kind = "unknown"
-		if k := kinds[x.key]; k != "" {
+		if x.state == "" {
+			x.state = states[x.key]
+		}
+		if k := kinds[x.key]; k != "" && (x.kind == "" || x.kind == "unknown") {
 			x.kind = k
+		}
+		if x.kind == "" {
+			x.kind = "unknown"
 		}
 	}
 
 	for x, root := range branchParent {
 		p := byKey[root]
+		if p == nil {
+			continue // left out with its consortium
+		}
 		x.parent = p.id
 		p.kind = "consortium"
 	}

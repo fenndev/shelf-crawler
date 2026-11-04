@@ -1,4 +1,4 @@
-# Shelf ⇄ shelf-crawler contract (index schema `2.0`, crawler API `v1`)
+# Shelf ⇄ shelf-crawler contract (index schema `2.1`, crawler API `v1`)
 
 Status: Nov 2026. The crawler writes it (Step 2: `shelf-crawler export`, `internal/export`). The web app does not read it
 yet (Step 3), and the HTTP API does not exist yet (Step 4).
@@ -24,7 +24,7 @@ migrations (`cover`, `library.held`, `job`). v2 moves all of that into the crawl
 
 ## 2. Versioning
 
-* `meta.schema_version` is `MAJOR.MINOR` (this document: `2.0`). The crawler also sets `PRAGMA user_version` to the major.
+* `meta.schema_version` is `MAJOR.MINOR` (this document: `2.1`; 2.1 added `library.city`, `zip`, `lat`, `lon`). The crawler also sets `PRAGMA user_version` to the major.
 * **Minor** bump: additive only. New tables, new nullable or defaulted columns, new indexes, new `meta` keys, new values in
   open-ended enums (`library.kind`, `tag.type`). Readers must ignore what they don't know, so they must name their columns
   (no `SELECT *` whose result is passed through blindly).
@@ -42,7 +42,7 @@ migrations (`cover`, `library.held`, `job`). v2 moves all of that into the crawl
 
 | key | required | meaning |
 |---|---|---|
-| `schema_version` | yes | `2.0` |
+| `schema_version` | yes | `2.1` |
 | `built_at` | yes | ISO time this file was created by a full build. Changes only when a new file is published (§8) |
 | `version` | yes | opaque string, changes on **every** write (full or incremental). The web app's cache key for everything it derives from the index (facet CSR, memoised queries, library list). Replaces v1's `version` + `embed_version` |
 | `archive_hwm` | yes | latest archive timestamp this index reflects (newest listing or availability observation) |
