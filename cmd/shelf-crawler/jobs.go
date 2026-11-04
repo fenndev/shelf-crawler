@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/fenndev/shelf-crawler/internal/archive"
+	"github.com/fenndev/shelf-crawler/internal/export"
 	"github.com/fenndev/shelf-crawler/internal/index"
 	"github.com/fenndev/shelf-crawler/internal/overdrive"
 )
@@ -23,6 +25,7 @@ type env struct {
 	a   *archive.Archive
 	od  *overdrive.Client
 	cfg config
+	api *api // the HTTP API when serving (status shows what the schedule is doing)
 }
 
 func (e *env) store(offline bool) (*metaStore, error) { return newStore(e.ctx, e.a, e.od, offline) }
@@ -60,12 +63,17 @@ func (e *env) crawl(lid int, kind string, days int, replace bool) error {
 	}
 	l := libs[0]
 	e.a.PutLibrary(l.Key, l.Name, l.Home, l.Consortium)
+	e.libraryInfo(l.Key)
 	started := archive.Now()
 	e.db.Exec("UPDATE library SET status='crawling' WHERE id=?", lid)
-	before := e.od.Requests
-	cr := overdrive.NewCrawler(e.od, l.Key)
+	before := e.od.Requests()
+	pc := e.a.PageCache(l.Key + ":" + kind) // an interrupted crawl resumes from here
+	if n := pc.Pages(); n > 0 {
+		logger.Printf("%s: resuming a %s crawl (%d pages already fetched)", l.Name, kind, n)
+	}
+	cr := overdrive.NewCrawler(e.od.With(pc), l.Key)
 	fail := func(err error) error {
-		e.a.LogCrawl(l.Key, kind, started, len(cr.Order), cr.Total, e.od.Requests-before, false)
+		e.a.LogCrawl(l.Key, kind, started, len(cr.Order), cr.Total, e.od.Requests()-before, false)
 		st := "error"
 		if replace {
 			st = "ready"
@@ -135,12 +143,13 @@ func (e *env) crawl(lid int, kind string, days int, replace bool) error {
 	}
 	e.db.Exec("UPDATE library SET status='ready', "+col+", note=?2 WHERE id=?3", archive.Now(),
 		fmt.Sprintf("%s: %d ebooks; %d new works", kind, len(recs), res.NewWorks), lid)
-	e.a.LogCrawl(l.Key, kind, started, len(recs), cr.Total, e.od.Requests-before, true)
+	e.a.LogCrawl(l.Key, kind, started, len(recs), cr.Total, e.od.Requests()-before, true)
+	pc.Clear()
 	extra := ""
 	if gone > 0 {
 		extra = fmt.Sprintf(", %d withdrawn", gone)
 	}
-	logger.Printf("%s: %s crawl, %d ebooks (%d new works, %d matched existing%s), %d requests", l.Name, kind, len(recs), res.NewWorks, res.Attached, extra, e.od.Requests-before)
+	logger.Printf("%s: %s crawl, %d ebooks (%d new works, %d matched existing%s), %d requests", l.Name, kind, len(recs), res.NewWorks, res.Attached, extra, e.od.Requests()-before)
 	return nil
 }
 
@@ -199,10 +208,10 @@ func (e *env) availability(lid int) error {
 		keys[tid] = append(keys[tid], pk{b, rid})
 	}
 	rows.Close()
-	started, before := archive.Now(), e.od.Requests
+	started, before := archive.Now(), e.od.Requests()
 	got, err := overdrive.Availability(e.ctx, e.od, l.Key, tids)
 	if err != nil {
-		e.a.LogCrawl(l.Key, "availability", started, 0, len(tids), e.od.Requests-before, false)
+		e.a.LogCrawl(l.Key, "availability", started, 0, len(tids), e.od.Requests()-before, false)
 		return err
 	}
 	var hist []archive.AvailRow
@@ -254,18 +263,12 @@ func (e *env) availability(lid int) error {
 		st.Exec(u.at, u.owned, u.avail, u.holds, u.wait, u.k.book, lid, u.k.rid)
 	}
 	st.Close()
-	bit := int64(1) << lid
-	if _, err := tx.Exec(`UPDATE book SET avail_mask = (avail_mask & ~?1) | CASE WHEN EXISTS (SELECT 1 FROM avail a WHERE a.book_id=book.id
-		AND a.lib_id=?2 AND (a.atype=1 OR a.avail>0)) THEN ?1 ELSE 0 END WHERE id IN (SELECT book_id FROM avail WHERE lib_id=?2)`, bit, lid); err != nil {
-		tx.Rollback()
-		return err
-	}
 	index.SetVersion(tx)
 	tx.Exec("UPDATE library SET avail_at=? WHERE id=?", archive.Now(), lid)
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	e.a.LogCrawl(l.Key, "availability", started, len(hist), len(tids), e.od.Requests-before, true)
+	e.a.LogCrawl(l.Key, "availability", started, len(hist), len(tids), e.od.Requests()-before, true)
 	logger.Printf("%s: availability updated for %d/%d titles (%d changed since last time)", l.Name, len(ups), len(tids), changed)
 	return nil
 }
@@ -427,4 +430,52 @@ func sortStable[T any](s []T, less func(a, b T) bool) {
 			s[j], s[j-1] = s[j-1], s[j]
 		}
 	}
+}
+
+// libraryInfo archives a library's /libraries/<key> record once, ever (it places the library in its consortium).
+func (e *env) libraryInfo(key string) {
+	var n int
+	e.a.DB.QueryRow("SELECT count(*) FROM library_info WHERE key=?", key).Scan(&n)
+	if n > 0 {
+		return
+	}
+	if body, err := overdrive.LibraryRecord(e.ctx, e.od, key); err == nil {
+		e.a.PutLibraryInfo(key, body)
+	}
+}
+
+// publish keeps the v2 index current: a full export when books or details changed since it was built, else an in-place
+// refresh of availability (contract section 8).
+func (e *env) publish() error {
+	if export.NeedsBuild(e.db, e.cfg.index) {
+		return e.export()
+	}
+	n, err := export.UpdateAvailability(e.db, e.cfg.index)
+	if err == nil {
+		logger.Printf("publish: availability refreshed in place for %d holdings", n)
+	}
+	return err
+}
+
+// export publishes the v2 index from the working index and the archive (no network).
+func (e *env) export() error {
+	states, kinds := map[string]string{}, map[string]string{}
+	for _, l := range washington {
+		states[l[0]], kinds[l[0]] = "WA", "public"
+	}
+	_, err := export.Build(export.Options{Src: e.db, Archive: e.a, Out: e.cfg.index, States: states, Kinds: kinds,
+		Generator: generator(), Log: logger})
+	return err
+}
+
+func generator() string {
+	v := "dev"
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" && len(s.Value) >= 12 {
+				v = s.Value[:12]
+			}
+		}
+	}
+	return "shelf-crawler " + v
 }

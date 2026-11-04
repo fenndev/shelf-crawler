@@ -10,20 +10,32 @@
 //	shelf-crawler remove <slug>
 //	shelf-crawler details                         reading levels (OverDrive) + page counts (Open Library), never asked twice
 //	shelf-crawler similar                         refit the similar-books model on every work
-//	shelf-crawler rebuild [--out PATH]            rebuild books.db from the archive with no network at all
+//	shelf-crawler rebuild [--out PATH]            rebuild books.db from the archive with no network at all, then export
+//	shelf-crawler registry FILE                   import the national library list (locations, types; see internal/registry)
+//	shelf-crawler export                          publish the v2 index (docs/contract.md) from books.db + the archive, no network
 //	shelf-crawler directory                       re-download Libby's library directory (~550 requests)
+//	shelf-crawler consortia [--apply]             compare consortium members with their shared collection; --apply crawls
+//	                                              members with titles of their own and stops crawling the rest
 //	shelf-crawler list
-//	shelf-crawler run                             seed if empty, then the daily schedule (update + availability + details; full refresh on the 1st)
+//	shelf-crawler serve                           the HTTP API only (docs/contract.md section 11); `run` also serves it
+//	shelf-crawler run                             seed if empty, then the daily schedule (scheduler.go) and the HTTP API
 //
-// Environment: SHELF_DATA (data directory, default ./data), EBOOKS_DB, SHELF_ARCHIVE, CRAWL_RPS (default 2),
-// SEED_KEYS (for run; comma-separated keys or "all"; default tacoma,everett,anytime-puyallup), RUN_AT (daily time, default 03:30).
+// Environment: SHELF_DATA (data directory, default ./data), EBOOKS_DB (working index, v1), SHELF_INDEX (published v2 index,
+// default $SHELF_DATA/index/books.db), SHELF_ARCHIVE, CRAWL_RPS (default 2),
+// SEED_KEYS (for run; comma-separated keys or "all"; default tacoma,everett,anytime), RUN_AT (daily time, default 03:30),
+// MEMBER_CHECK_DAYS (how often run re-checks consortium members, default 7), CRAWL_STATES ("" = only SEED_KEYS and what an
+// admin adds; "WA,OR"; "all"), CRAWL_KINDS (default public,consortium), REFRESH_DAYS (rolling full re-crawls, default 30), DAILY_REQUESTS (upstream request budget per
+// day, default 100000; 0 = none), SERVE_ADDR (HTTP API for run/serve, default :8080), CRAWLER_TOKEN (enables admin endpoints).
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -36,13 +48,14 @@ import (
 	"github.com/fenndev/shelf-crawler/internal/archive"
 	"github.com/fenndev/shelf-crawler/internal/index"
 	"github.com/fenndev/shelf-crawler/internal/overdrive"
+	"github.com/fenndev/shelf-crawler/internal/registry"
 )
 
 var logger = log.New(os.Stdout, "", log.LstdFlags)
 
 type config struct {
-	data, db, archive, model, directory string
-	rps                                 float64
+	data, db, archive, model, directory, index string
+	rps                                        float64
 }
 
 func getenv(k, def string) string {
@@ -56,7 +69,8 @@ func loadConfig() config {
 	data := getenv("SHELF_DATA", "data")
 	rps, _ := strconv.ParseFloat(getenv("CRAWL_RPS", "2"), 64)
 	return config{data: data, db: getenv("EBOOKS_DB", filepath.Join(data, "books.db")), archive: getenv("SHELF_ARCHIVE", filepath.Join(data, "archive.db")),
-		model: filepath.Join(data, "similar_model.gob"), directory: filepath.Join(data, "directory.json"), rps: rps}
+		model: filepath.Join(data, "similar_model.gob"), directory: filepath.Join(data, "directory.json"), rps: rps,
+		index: getenv("SHELF_INDEX", filepath.Join(data, "index", "books.db"))}
 }
 
 // lock: one writer at a time (crawls, details, rebuild).
@@ -72,8 +86,19 @@ func lock(dir string) *os.File {
 	return f
 }
 
+// lockWait is lock for the daemon and API jobs: it waits for a running one-off command instead of exiting.
+func lockWait(dir string) *os.File {
+	os.MkdirAll(dir, 0o755)
+	f, err := os.OpenFile(filepath.Join(dir, "crawl.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		logger.Fatal(err)
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	return f
+}
+
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|directory|list|run [args]")
+	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|registry|export|directory|consortia|list|serve|run [args]")
 	os.Exit(2)
 }
 
@@ -90,6 +115,7 @@ func main() {
 	key := fs.String("key", "", "OverDrive library key")
 	pick := fs.Int("pick", 1, "which candidate to add")
 	dry := fs.Bool("dry-run", false, "only show what would be added")
+	apply := fs.Bool("apply", false, "consortia: crawl or stop crawling members as the check says")
 	out := fs.String("out", cfg.db, "output path")
 	fs.Parse(reorder(args))
 	pos := fs.Args()
@@ -99,10 +125,18 @@ func main() {
 		logger.Fatal(err)
 	}
 	defer a.Close()
-	e := &env{ctx: ctx, a: a, od: overdrive.NewClient(cfg.rps, logger), cfg: cfg}
+	od := overdrive.NewClient(cfg.rps, logger)
+	capN, _ := strconv.Atoi(getenv("DAILY_REQUESTS", "100000"))
+	od.Rec = a.NewBudget(capN, 0.1) // the last 10% is kept for visitors' live lookups
+	e := &env{ctx: ctx, a: a, od: od, cfg: cfg}
 	if cmd == "rebuild" {
 		defer lock(cfg.data).Close()
 		check(e.rebuild(*out))
+		db, err := index.Open(*out)
+		check(err)
+		defer db.Close()
+		e.db = db
+		check(e.export())
 		return
 	}
 	db, err := index.Open(cfg.db)
@@ -145,6 +179,17 @@ func main() {
 	case "similar":
 		defer lock(cfg.data).Close()
 		check(index.Refit(db, cfg.model, logger))
+	case "consortia":
+		defer lock(cfg.data).Close()
+		check(e.consortia(*apply))
+	case "registry":
+		if len(pos) == 0 {
+			usage()
+		}
+		check(importRegistry(a, pos[0]))
+	case "export":
+		defer lock(cfg.data).Close()
+		check(e.export())
 	case "add":
 		defer lock(cfg.data).Close()
 		lib, err := e.resolve(*key, strings.Join(pos, " "), *pick)
@@ -166,7 +211,19 @@ func main() {
 			logger.Fatal("unknown slug; try `shelf-crawler list`")
 		}
 		check(e.remove(libs[0].ID))
+	case "serve":
+		ap, err := newAPI(e)
+		check(err)
+		check(ap.serve(ctx))
 	case "run":
+		ap, err := newAPI(e)
+		check(err)
+		e.api = ap
+		go func() {
+			if err := ap.serve(ctx); err != nil {
+				logger.Printf("api: %v", err)
+			}
+		}()
 		e.run()
 	default:
 		usage()
@@ -228,6 +285,10 @@ func (e *env) each(cmd string, pos []string, all bool) error {
 		case "refresh":
 			err = e.crawl(l.ID, "full", 0, true)
 		}
+		if errors.Is(err, overdrive.ErrBudget) {
+			logger.Printf("%s: %v; the rest waits for tomorrow's budget", l.Name, err)
+			return nil
+		}
 		if err != nil {
 			logger.Printf("%s: %v", l.Name, err)
 			bad = append(bad, l.Slug)
@@ -281,8 +342,12 @@ func (e *env) resolve(key, name string, pick int) (lib, error) {
 	if key != "" {
 		v := overdrive.Verify(e.ctx, e.od, key)
 		if !v.OK {
+			if strings.Contains(v.Err, overdrive.ErrBudget.Error()) {
+				return lib{}, fmt.Errorf("library %q not checked: %w", key, overdrive.ErrBudget)
+			}
 			return lib{}, fmt.Errorf("library %q not found on OverDrive: %s", key, v.Err)
 		}
+		e.a.PutLibraryInfo(key, v.Raw)
 		return lib{key, v.Name, v.Home, v.Consortium}, nil
 	}
 	if name == "" {
@@ -295,6 +360,7 @@ func (e *env) resolve(key, name string, pick int) (lib, error) {
 	var ok []lib
 	for _, c := range cands {
 		if v := overdrive.Verify(e.ctx, e.od, c.Key); v.OK {
+			e.a.PutLibraryInfo(c.Key, v.Raw)
 			ebooks := "?"
 			if v.Ebooks != nil {
 				ebooks = strconv.Itoa(*v.Ebooks)
@@ -315,6 +381,11 @@ func (e *env) add(l lib) error {
 		logger.Printf("%s is already indexed; use refresh", l.name)
 		return nil
 	}
+	if skip, err := e.memberGate(l); err != nil {
+		return err
+	} else if skip {
+		return nil
+	}
 	lid, err := index.EnsureLibrary(e.db, index.SlugFor(e.db, l.key), l.key, l.name, "", l.home, l.consortium)
 	if err != nil {
 		return err
@@ -325,6 +396,10 @@ func (e *env) add(l lib) error {
 func (e *env) seed(list [][2]string, dry bool) error {
 	var failed []string
 	for _, kn := range list {
+		var id int
+		if e.db.QueryRow("SELECT id FROM library WHERE key=?", kn[0]).Scan(&id) == nil {
+			continue // already indexed: nothing to ask
+		}
 		logger.Printf("== %s", kn[1])
 		l, err := e.resolve(kn[0], "", 1)
 		if err != nil {
@@ -352,10 +427,10 @@ func (e *env) seed(list [][2]string, dry bool) error {
 
 // ------------------------------------------------------------------ daemon
 
-// run: seed the index when it is empty (SEED_KEYS), then every day at RUN_AT: titles added since the last crawl (a full
-// re-crawl on the 1st of the month instead), availability, details.
+// run: seed the index when it is empty (SEED_KEYS), then every day at RUN_AT the schedule in scheduler.go (new titles, new
+// libraries in CRAWL_STATES, availability, rolling full re-crawls, details, consortium checks, export), within the budget.
 func (e *env) run() {
-	keys := strings.Split(getenv("SEED_KEYS", "tacoma,everett,anytime-puyallup"), ",")
+	keys := strings.Split(getenv("SEED_KEYS", "tacoma,everett,anytime"), ",")
 	var list [][2]string
 	if len(keys) == 1 && keys[0] == "all" {
 		list = washington
@@ -367,14 +442,17 @@ func (e *env) run() {
 		}
 	}
 	job := func(name string, fn func() error) {
-		f := lock(e.cfg.data)
+		f := lockWait(e.cfg.data)
 		defer f.Close()
+		e.api.setCurrent(name)
+		defer e.api.setCurrent("")
 		if err := fn(); err != nil {
 			logger.Printf("%s: %v", name, err)
 		}
 	}
+	e.defaultRegistry()
 	job("seed", func() error { return e.seed(list, false) }) // already-indexed keys are skipped
-	job("details", func() error { return index.Details(e.ctx, e.db, e.a, e.od, false, logger) })
+	e.daily(job)                                             // then today's schedule right away (it stays within the budget)
 	at := getenv("RUN_AT", "03:30")
 	for {
 		next := nextRun(time.Now(), at)
@@ -384,13 +462,7 @@ func (e *env) run() {
 		case <-e.ctx.Done():
 			return
 		}
-		if time.Now().Day() == 1 {
-			job("refresh", func() error { return e.each("refresh", nil, true) })
-		} else {
-			job("update", func() error { return e.each("update", nil, true) })
-		}
-		job("availability", func() error { return e.each("availability", nil, true) })
-		job("details", func() error { return index.Details(e.ctx, e.db, e.a, e.od, false, logger) })
+		e.daily(job)
 	}
 }
 
@@ -404,4 +476,52 @@ func nextRun(now time.Time, at string) time.Time {
 		next = next.AddDate(0, 0, 1)
 	}
 	return next
+}
+
+// importRegistry stores the national library list (plain or gzipped JSON) in the archive.
+func importRegistry(a *archive.Archive, path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if strings.HasSuffix(path, ".gz") {
+		z, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return err
+		}
+		if b, err = io.ReadAll(z); err != nil {
+			return err
+		}
+	}
+	entries, err := registry.Parse(b)
+	if err != nil {
+		return err
+	}
+	if err := a.PutRegistry(b); err != nil {
+		return err
+	}
+	own := 0
+	for _, x := range entries {
+		if x.Own() {
+			own++
+		}
+	}
+	logger.Printf("registry: %d libraries imported from %s (%d OverDrive sites with their own collection)", len(entries), path, own)
+	return nil
+}
+
+// defaultRegistry: the list shipped with the crawler (REGISTRY_FILE overrides), imported when the archive has none.
+func (e *env) defaultRegistry() {
+	if e.a.Registry() != nil {
+		return
+	}
+	p := getenv("REGISTRY_FILE", "/registry/us-ebook-libraries.json.gz")
+	if _, err := os.Stat(p); err != nil {
+		p = filepath.Join("registry", "us-ebook-libraries.json.gz")
+	}
+	if _, err := os.Stat(p); err == nil {
+		if err := importRegistry(e.a, p); err != nil {
+			logger.Printf("registry: %v", err)
+		}
+	}
 }

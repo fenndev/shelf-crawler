@@ -359,6 +359,9 @@ func (m *Merger) Merge(recs []LibRec, replaceLib int) (res Result, err error) {
 	if err := SetVersion(m.tx); err != nil {
 		panic(err)
 	}
+	if err := MarkChanged(m.tx); err != nil {
+		panic(err)
+	}
 	if err := m.tx.Commit(); err != nil {
 		return res, err
 	}
@@ -385,8 +388,11 @@ type availRow struct {
 	holds, wait  *int
 }
 
-func (m *Merger) availRows(bid int, members []LibRec) (rows []availRow, libMask, availMask, fmtMask int64) {
+// availRows: one row per (library, edition), the number of distinct libraries, and the union of formats. (Library sets are
+// not bitmasks any more: the published index has holdings, and the working index has no limit on libraries.)
+func (m *Merger) availRows(bid int, members []LibRec) (rows []availRow, nLibs int, fmtMask int64) {
 	seen := map[string]bool{}
+	libs := map[int]bool{}
 	for _, lr := range members {
 		r := lr.R
 		var fm int64
@@ -403,12 +409,10 @@ func (m *Merger) availRows(bid int, members []LibRec) (rows []availRow, libMask,
 		}
 		seen[k] = true
 		rows = append(rows, availRow{bid, lr.Lib, r.ReserveID, r.TitleID, fm, at, r.Owned, r.Available, r.Holds, r.Wait})
-		libMask |= 1 << lr.Lib
+		libs[lr.Lib] = true
 		fmtMask |= fm
-		if r.FreeNow() {
-			availMask |= 1 << lr.Lib
-		}
 	}
+	nLibs = len(libs)
 	return
 }
 
@@ -462,7 +466,7 @@ func containsInt(s []int, x int) bool {
 
 func (m *Merger) attach(bid int, members []LibRec) {
 	m.addEditions(bid, members)
-	rows, _, _, _ := m.availRows(bid, members)
+	rows, _, _ := m.availRows(bid, members)
 	m.insertAvail(rows)
 }
 
@@ -471,33 +475,21 @@ func (m *Merger) recompute(bid int) bool {
 	if err != nil {
 		panic(err)
 	}
-	var lm, am, fm int64
-	n := 0
+	var fm int64
+	libs := map[int]bool{}
 	for rows.Next() {
 		var lib int
 		var f, at, av sql.NullInt64
 		rows.Scan(&lib, &f, &at, &av)
-		n++
-		lm |= 1 << lib
+		libs[lib] = true
 		fm |= f.Int64
-		if at.Int64 != 0 || av.Int64 > 0 {
-			am |= 1 << lib
-		}
 	}
 	rows.Close()
-	if n == 0 {
+	if len(libs) == 0 {
 		return false
 	}
-	m.exec("UPDATE book SET lib_mask=?, avail_mask=?, fmt_mask=?, n_libs=? WHERE id=?", lm, am, fm, popcount(lm), bid)
+	m.exec("UPDATE book SET fmt_mask=?, n_libs=? WHERE id=?", fm, len(libs), bid)
 	return true
-}
-
-func popcount(x int64) int {
-	n := 0
-	for ; x != 0; x &= x - 1 {
-		n++
-	}
-	return n
 }
 
 func zlibBytes(s string) []byte {
@@ -570,7 +562,7 @@ func (m *Merger) addBook(members []LibRec, tids []string) int {
 	if _, taken := m.wkMap[wk]; taken {
 		wk = ""
 	}
-	rows, lm, am, fm := m.availRows(bid, members)
+	rows, nLibs, fm := m.availRows(bid, members)
 	holds, owned := 0, 0
 	for _, lr := range members {
 		if lr.R.Holds != nil && *lr.R.Holds > holds {
@@ -671,7 +663,7 @@ func (m *Merger) addBook(members []LibRec, tids []string) int {
 	m.exec(`INSERT INTO book(id,title,subtitle,author,series,publisher,pub_date,lang,isbn,maturity,cov,rid,tid,color,
 		pop,n_libs,lib_mask,avail_mask,fmt_mask,wk,st,sa,has_desc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		bid, title, sub, nullStr(author), present(rep.Series, rep.HasSeries), present(rep.Publisher, rep.HasPublisher), nullStr(pub), lang, isbn, maturity, cov, erid,
-		nullStr(rep.TitleID), color, pop, popcount(lm), lm, am, fm, nullStr(wk), text.SortTitle(title), text.SortAuthor(author), hasDesc)
+		nullStr(rep.TitleID), color, pop, nLibs, 0, 0, fm, nullStr(wk), text.SortTitle(title), text.SortAuthor(author), hasDesc)
 	lv := e.LV
 	if len(lv) == 0 {
 		lv = rep.Levels
@@ -791,6 +783,7 @@ func (m *Merger) addBook(members []LibRec, tids []string) int {
 		subStr = sub.(string)
 	}
 	m.exec("INSERT INTO fts_book(rowid,title,subtitle,author,series,extra) VALUES(?,?,?,?,?,?)", bid, title, subStr, allauth, rep.Series, strings.Join(extra, " "))
+	m.exec("INSERT OR REPLACE INTO book_fts VALUES(?,?,?,?,?,?)", bid, title, subStr, allauth, rep.Series, strings.Join(extra, " "))
 	m.exec("INSERT INTO fts_tri(rowid,name) VALUES(?,?)", bid, text.Fold(title+" "+subStr))
 	done := map[string]bool{}
 	for _, t := range text.Toks(title + " " + subStr + " " + allauth + " " + rep.Series) {
@@ -853,7 +846,7 @@ func (m *Merger) deleteBooks(ids []int) {
 		for _, t := range []string{"fts_book", "fts_tri", "fts_desc"} {
 			m.exec("DELETE FROM "+t+" WHERE rowid=?", i)
 		}
-		for _, t := range []string{"book_text", "embed", "edition", "isbn", "avail", "book_author", "book_subject", "book_tags"} {
+		for _, t := range []string{"book_text", "book_fts", "embed", "edition", "isbn", "avail", "book_author", "book_subject", "book_tags"} {
 			m.exec("DELETE FROM "+t+" WHERE book_id=?", i)
 		}
 		if w, ok := m.bookWk[i]; ok {

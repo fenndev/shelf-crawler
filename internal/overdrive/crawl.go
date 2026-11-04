@@ -120,7 +120,7 @@ func (cr *Crawler) pages(ctx context.Context, params url.Values, first *page) er
 		if n > 1 || p == nil {
 			var err error
 			if p, err = cr.get(ctx, with(params, "page", strconv.Itoa(n))); err != nil {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || errors.Is(err, ErrBudget) {
 					return err
 				}
 				cr.failed++ // one bad page: skip it, the coverage check decides later
@@ -226,7 +226,7 @@ func (cr *Crawler) run(ctx context.Context, params url.Values, what string) ([]R
 	if err := cr.cover(ctx, params, first, map[string]bool{}); err != nil {
 		return nil, err
 	}
-	cr.C.Log.Printf("%s: %d/%d ebooks%s (%d requests)", cr.Key, len(cr.Order), cr.Total, what, cr.C.Requests)
+	cr.C.Log.Printf("%s: %d/%d ebooks%s (%d requests)", cr.Key, len(cr.Order), cr.Total, what, cr.C.Requests())
 	return cr.Records(), nil
 }
 

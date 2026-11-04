@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS library(
-  id INTEGER PRIMARY KEY,           -- bit index in book.lib_mask (0..51)
+  id INTEGER PRIMARY KEY,           -- plain id (no limit; it used to be a bit in book.lib_mask)
   slug TEXT UNIQUE NOT NULL,        -- short id used in URLs and the visitor cookie
   key TEXT NOT NULL,                -- OverDrive/Libby library key (thunder API)
   name TEXT NOT NULL,
@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS library(
 CREATE TABLE IF NOT EXISTS book(
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, subtitle TEXT, author TEXT, series TEXT, publisher TEXT,
   pub_date TEXT, lang TEXT, isbn TEXT, maturity TEXT, cov TEXT, rid TEXT, tid TEXT, color TEXT,
-  pop INTEGER DEFAULT 0, n_libs INTEGER DEFAULT 0, lib_mask INTEGER DEFAULT 0, avail_mask INTEGER DEFAULT 0,
+  pop INTEGER DEFAULT 0, n_libs INTEGER DEFAULT 0, lib_mask INTEGER DEFAULT 0, avail_mask INTEGER DEFAULT 0,  -- the masks are no longer written (0)
   fmt_mask INTEGER DEFAULT 0, wk TEXT UNIQUE, st TEXT, sa TEXT, has_desc INTEGER DEFAULT 0,
   author_id INTEGER, series_id INTEGER, series_pos REAL,
   pages INTEGER,                   -- NULL = not looked up yet, 0 = unknown (Open Library page count, see details.go)
@@ -71,3 +71,5 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_tri_v USING fts5vocab(fts_tri, 'row');
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_desc USING fts5(description, content='', contentless_delete=1,
   tokenize='porter unicode61 remove_diacritics 2', detail=none);
 CREATE TABLE IF NOT EXISTS embed(book_id INTEGER PRIMARY KEY, v BLOB);  -- similar-books vectors (similar.go)
+-- the text each work was indexed under in fts_book (contentless, so it can't be read back): the v2 export copies it
+CREATE TABLE IF NOT EXISTS book_fts(book_id INTEGER PRIMARY KEY, title TEXT, subtitle TEXT, author TEXT, series TEXT, extra TEXT);

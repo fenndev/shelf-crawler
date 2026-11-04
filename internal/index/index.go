@@ -66,6 +66,15 @@ func hasColumn(db *sql.DB, table, col string) bool {
 
 func now() string { return time.Now().UTC().Format("2006-01-02T15:04:05Z") }
 
+// MarkChanged records that the set of books or their details changed (meta.merged_at): the next publish rebuilds the v2
+// index instead of only refreshing availability in place.
+func MarkChanged(q interface {
+	Exec(string, ...any) (sql.Result, error)
+}) error {
+	_, err := q.Exec("INSERT OR REPLACE INTO meta(k,v) VALUES('merged_at', ?)", time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
 // SetVersion bumps meta.version: the web app drops its caches when it changes.
 func SetVersion(q interface {
 	Exec(string, ...any) (sql.Result, error)
@@ -76,9 +85,7 @@ func SetVersion(q interface {
 
 // ------------------------------------------------------------------ library registry
 
-// MaxLibraries: library ids are bit positions in book.lib_mask.
-const MaxLibraries = 52
-
+// Library is one indexed library.
 type Library struct {
 	ID                    int
 	Slug, Key, Name, Site string
@@ -87,37 +94,20 @@ type Library struct {
 	CrawledAt             string
 }
 
-// EnsureLibrary returns the id of the library with this slug, adding it (first free bit) when new.
+// EnsureLibrary returns the id of the library with this slug, adding it when new. (Ids used to be bit positions in a
+// 52-bit mask; they are plain ids now, with no limit.)
 func EnsureLibrary(db *sql.DB, slug, key, name, site, home string, consortium bool) (int, error) {
 	var id int
 	if db.QueryRow("SELECT id FROM library WHERE slug=?", slug).Scan(&id) == nil {
 		return id, nil
 	}
-	used := map[int]bool{}
-	rows, err := db.Query("SELECT id FROM library")
-	if err != nil {
+	if err := db.QueryRow("SELECT coalesce(max(id)+1, 0) FROM library").Scan(&id); err != nil {
 		return 0, err
-	}
-	for rows.Next() {
-		var i int
-		rows.Scan(&i)
-		used[i] = true
-	}
-	rows.Close()
-	id = -1
-	for i := 0; i < MaxLibraries; i++ {
-		if !used[i] {
-			id = i
-			break
-		}
-	}
-	if id < 0 {
-		return 0, fmt.Errorf("the index holds at most %d libraries", MaxLibraries)
 	}
 	if site == "" {
 		site = key
 	}
-	_, err = db.Exec("INSERT INTO library(id,slug,key,name,site,home,held,is_consortium,status,added_at) VALUES(?,?,?,?,?,?,0,?,'ready',?)",
+	_, err := db.Exec("INSERT INTO library(id,slug,key,name,site,home,held,is_consortium,status,added_at) VALUES(?,?,?,?,?,?,0,?,'ready',?)",
 		id, slug, key, name, site, nullStr(home), b2i(consortium), now())
 	return id, err
 }

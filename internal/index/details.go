@@ -4,13 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/fenndev/shelf-crawler/internal/archive"
 	"github.com/fenndev/shelf-crawler/internal/overdrive"
@@ -35,12 +33,22 @@ func Details(ctx context.Context, db *sql.DB, a *archive.Archive, od *overdrive.
 	if err != nil {
 		return err
 	}
-	n2, err := pages(ctx, db, a, offline, logger)
+	var ol *overdrive.Client
+	if od != nil { // Open Library through the same budget and request log, at 1 request a second
+		ol = overdrive.NewClient(1, logger)
+		ol.Rec = od.Rec
+	}
+	n2, err := pages(ctx, db, a, ol, offline, logger)
 	if err != nil {
 		return err
 	}
 	if err := SetVersion(db); err != nil {
 		return err
+	}
+	if n1+n2 > 0 {
+		if err := MarkChanged(db); err != nil {
+			return err
+		}
 	}
 	logger.Printf("details: reading levels for %d books, page counts for %d books", n1, n2)
 	return nil
@@ -131,7 +139,7 @@ func docPages(doc json.RawMessage) int {
 	return *d.P
 }
 
-func pages(ctx context.Context, db *sql.DB, a *archive.Archive, offline bool, logger *log.Logger) (int, error) {
+func pages(ctx context.Context, db *sql.DB, a *archive.Archive, ol *overdrive.Client, offline bool, logger *log.Logger) (int, error) {
 	if _, err := db.Exec("UPDATE book SET pages=0 WHERE pages IS NULL AND id NOT IN (SELECT book_id FROM isbn)"); err != nil {
 		return 0, err
 	}
@@ -198,11 +206,10 @@ func pages(ctx context.Context, db *sql.DB, a *archive.Archive, offline bool, lo
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	if offline || len(ask) == 0 {
+	if offline || ol == nil || len(ask) == 0 {
 		return len(todo), nil
 	}
 	logger.Printf("pages: %d from the archive, asking Open Library about %d books", len(todo)-len(ask), len(ask))
-	hc := &http.Client{Timeout: 90 * time.Second}
 	flush := func(batch []row) error {
 		var isbns []string
 		for _, r := range batch {
@@ -217,24 +224,13 @@ func pages(ctx context.Context, db *sql.DB, a *archive.Archive, offline bool, lo
 			q[k] = "isbn:" + i
 		}
 		u := olSearch + "?" + url.Values{"q": {strings.Join(q, " OR ")}, "fields": {olFields}, "limit": {"100"}}.Encode()
-		req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
-		req.Header.Set("User-Agent", overdrive.UA)
-		resp, err := hc.Do(req)
+		body, err := ol.GetURL(ctx, u, 3)
+		if errors.Is(err, overdrive.ErrBudget) {
+			return err // stop for today
+		}
 		if err != nil {
 			logger.Printf("open library: %v", err)
-			time.Sleep(5 * time.Second)
 			return ctx.Err() // left unasked: retried next run
-		}
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			logger.Printf("open library HTTP %d", resp.StatusCode)
-			if resp.StatusCode == 429 {
-				time.Sleep(30 * time.Second)
-			} else {
-				time.Sleep(5 * time.Second)
-			}
-			return ctx.Err()
 		}
 		var res struct {
 			Docs []map[string]json.RawMessage `json:"docs"`
@@ -280,7 +276,6 @@ func pages(ctx context.Context, db *sql.DB, a *archive.Archive, offline bool, lo
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-		time.Sleep(time.Second)
 		return ctx.Err()
 	}
 	var batch []row

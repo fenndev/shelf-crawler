@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 
@@ -119,6 +120,7 @@ type Verified struct {
 	Consortium bool
 	Home       string
 	Err        string
+	Raw        []byte // the raw /libraries/<key> record (archived: it says which consortium the library belongs to)
 }
 
 // Verify checks a key against the live API and counts its ebooks.
@@ -137,26 +139,92 @@ func Verify(ctx context.Context, c *Client, key string) Verified {
 		} `json:"links"`
 	}
 	json.Unmarshal(body, &lib)
-	v := Verified{OK: true, Key: key, Name: lib.Name, Consortium: lib.IsConsortium, Home: lib.Links.LibraryHome.Href}
-	if body, err := c.Get(ctx, "/libraries/"+url.PathEscape(key)+"/media", url.Values{"perPage": {"1"}}, 2); err == nil {
-		var m struct {
-			Facets struct {
-				MediaTypes struct {
-					Items []struct {
-						ID         string `json:"id"`
-						TotalItems int    `json:"totalItems"`
-					} `json:"items"`
-				} `json:"mediaTypes"`
-			} `json:"facets"`
-		}
-		json.Unmarshal(body, &m)
-		n := 0
-		for _, i := range m.Facets.MediaTypes.Items {
-			if i.ID == "ebook" {
-				n = i.TotalItems
-			}
-		}
+	v := Verified{OK: true, Key: key, Name: lib.Name, Consortium: lib.IsConsortium, Home: lib.Links.LibraryHome.Href, Raw: body}
+	if n, err := EbookCount(ctx, c, key); err == nil {
 		v.Ebooks = &n
 	}
 	return v
+}
+
+// EbookCount: how many ebooks a library's catalogue shows (one request). For a consortium member this is the shared
+// collection plus the member's own Advantage titles, so comparing it with the consortium's count shows whether the member
+// has titles of its own.
+func EbookCount(ctx context.Context, c *Client, key string) (int, error) {
+	body, err := c.Get(ctx, "/libraries/"+url.PathEscape(key)+"/media", url.Values{"perPage": {"1"}}, 2)
+	if err != nil {
+		return 0, err
+	}
+	var m struct {
+		Facets struct {
+			MediaTypes struct {
+				Items []struct {
+					ID         string `json:"id"`
+					TotalItems int    `json:"totalItems"`
+				} `json:"items"`
+			} `json:"mediaTypes"`
+		} `json:"facets"`
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, i := range m.Facets.MediaTypes.Items {
+		if i.ID == "ebook" {
+			n = i.TotalItems
+		}
+	}
+	return n, nil
+}
+
+// IsConsortiumRoot: the record of a consortium's shared collection: flagged as a consortium, accounts exactly [-1].
+// (An ordinary library also has accounts [-1], its only collection; its /branches are its buildings, not members.)
+func (a LibraryAccounts) IsConsortiumRoot() bool {
+	return a.IsConsortium && len(a.Accounts) == 1 && a.Accounts[0] == -1
+}
+
+// Site is the websiteId as text ("" when absent); libraries sharing it share a collection.
+func (a LibraryAccounts) Site() string {
+	if a.WebsiteID == nil {
+		return ""
+	}
+	return fmt.Sprint(a.WebsiteID)
+}
+
+// LibraryRecord fetches the raw /libraries/<key> record (one request).
+func LibraryRecord(ctx context.Context, c *Client, key string) ([]byte, error) {
+	return c.Get(ctx, "/libraries/"+url.PathEscape(key), nil, 2)
+}
+
+// LibraryAccounts is the part of a /libraries/<key> record that places it in a consortium: libraries sharing a websiteId
+// share a collection; account -1 is the shared (consortium) collection, a positive account is a member's Advantage collection.
+type LibraryAccounts struct {
+	WebsiteID    any    `json:"websiteId"`
+	IsConsortium bool   `json:"isConsortium"`
+	Accounts     []int  `json:"accounts"`
+	Name         string `json:"name"`
+}
+
+// Branch is one member library of a consortium (from /libraries/<key>/branches).
+type Branch struct {
+	ID   int    `json:"branchId"`
+	Name string `json:"branchName"`
+	URL  string `json:"branchUrl"`
+}
+
+// Branches fetches a consortium's member libraries (one request); raw is what the archive keeps.
+func Branches(ctx context.Context, c *Client, key string) (raw []byte, list []Branch, err error) {
+	if raw, err = c.Get(ctx, "/libraries/"+url.PathEscape(key)+"/branches", nil, 2); err != nil {
+		return nil, nil, err
+	}
+	list, err = ParseBranches(raw)
+	return raw, list, err
+}
+
+// ParseBranches reads an archived /branches answer.
+func ParseBranches(raw []byte) ([]Branch, error) {
+	var p struct {
+		Items []Branch `json:"items"`
+	}
+	err := json.Unmarshal(raw, &p)
+	return p.Items, err
 }
