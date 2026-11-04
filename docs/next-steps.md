@@ -1,7 +1,7 @@
 # Next steps (handoff, Nov 2026)
 
 Read this first, then `AGENTS.md` and `docs/design.md` (which has the national-scale details). The web app is
-github.com/fenndev/shelf (SvelteKit); this repository is the crawler and database (Go). Both are on branch `ccr-d9deff21-9tgu9m`.
+github.com/fenndev/shelf (SvelteKit); this repository is the crawler and database (Go). The contract between them is `docs/contract.md`.
 
 ## Goals (from the owner)
 1. People pick the libraries they have access to and search every free ebook available to them. **National: every US library system.**
@@ -26,7 +26,8 @@ github.com/fenndev/shelf (SvelteKit); this repository is the crawler and databas
 * `internal/archive`: the format of data already collected. Changing it means re-fetching, which is exactly what goal 6 forbids.
 
 ## Steps, in order
-1. **Contract first.** Write the v2 index schema and the crawler HTTP API in this repo (`docs/contract.md` plus `schema.sql`),
+1. **Contract first.** ✅ Done: [`docs/contract.md`](contract.md) and [`schema.sql`](../schema.sql) (v2.0), checked by
+   `contract_test.go`. Decisions still open for the owner are in contract.md §12. Original brief: write the v2 index schema and the crawler HTTP API in this repo (`docs/contract.md` plus `schema.sql`),
    before changing either codebase. Include:
    - `work` with a stable work id, `edition`, `holding(lib_id, work_id, owned, avail, holds, wait, always)`, `library` with
      consortium parent and state;
