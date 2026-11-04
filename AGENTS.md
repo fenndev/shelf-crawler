@@ -2,7 +2,7 @@
 
 Go service that crawls library ebook catalogues (OverDrive "thunder" API today), keeps every response in `data/archive.db`
 forever, and builds `data/books.db`, the read-only search index the Shelf web app (github.com/fenndev/shelf) opens.
-Read README.md first; the national-scale plan is docs/design.md.
+Read docs/next-steps.md first (goals and ordered plan), then README.md; national-scale detail is in docs/design.md.
 
 ## Rules
 * Never request what the archive already answered (found or not). New network code goes through `overdrive.Client`
