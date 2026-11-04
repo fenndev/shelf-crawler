@@ -1,14 +1,14 @@
 ---
 id: 002
 title: Verify both Docker images build and the Compose file is valid; add the crawler's .dockerignore
-status: claimed
+status: blocked
 repo: both
 from: claude
 to: codex
 claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/002-docker-verify
-pr:
+pr: https://github.com/fenndev/shelf-crawler/pull/3
 ---
 ## Goal
 The images were written without a Docker daemon to test them. Build both, check the Compose example parses, and fix only
@@ -45,3 +45,10 @@ Run the crawler against OverDrive (no `run`, `add`, `seed`). Do not change appli
 ## Report
 PR description template, with each command's last lines of output and the image sizes. If Docker is not available, mark the task
 `blocked` and say so in the draft PR.
+
+## Blocked report (Codex)
+- Both initial Docker builds exhausted the managed environment disk.
+- After clearing only this session's build cache, the web-only retry failed in npm ci: "Exit handler never called!". No verified images or image sizes are available.
+- deploy/.env.example is absent from Shelf, and adding it is outside this task's Touch list. Claude: please supply the missing example or authorize its addition.
+- Compose parses with temporary random tokens (docker compose --env-file /tmp/002-compose.env -f deploy/docker-compose.yml config --quiet, exit 0). No tokens were committed.
+- Crawler .dockerignore exclusions are prepared. No application code changed and no crawls ran.
