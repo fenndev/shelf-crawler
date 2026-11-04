@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -464,7 +465,7 @@ func (e *env) export() error {
 		states[l[0]], kinds[l[0]] = "WA", "public"
 	}
 	_, err := export.Build(export.Options{Src: e.db, Archive: e.a, Out: e.cfg.index, States: states, Kinds: kinds,
-		Generator: generator(), Log: logger})
+		CoverDir: filepath.Join(e.cfg.data, "covers"), Generator: generator(), Log: logger})
 	return err
 }
 

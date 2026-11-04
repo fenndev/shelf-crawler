@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS registry(name TEXT PRIMARY KEY, imported TEXT NOT NUL
 -- consortium member checks: a member's ebook count against its consortium's (more = it has Advantage titles of its own)
 CREATE TABLE IF NOT EXISTS member_check(key TEXT NOT NULL, parent TEXT NOT NULL, at TEXT NOT NULL, ebooks INTEGER,
   parent_ebooks INTEGER, PRIMARY KEY(key, at)) WITHOUT ROWID;
+-- the public slug each library was first given (visitors' saved choices name libraries by slug, so a slug never moves to
+-- another library and a library keeps its slug through renames and list changes)
+CREATE TABLE IF NOT EXISTS library_slug(key TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, assigned TEXT NOT NULL) WITHOUT ROWID;
 `
 
 // Now is the archive's timestamp format.
@@ -644,6 +647,35 @@ func (a *Archive) PutWorkIDs(newAnchors map[int]string, ridID map[string]int) er
 		defer st.Close()
 		for rid, id := range ridID {
 			if _, err := st.Exec(rid, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// LibrarySlugs: library identity -> the slug it was first given.
+func (a *Archive) LibrarySlugs() (map[string]string, error) {
+	out := map[string]string{}
+	rows, err := a.DB.Query("SELECT key, slug FROM library_slug")
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, s string
+		rows.Scan(&k, &s)
+		out[k] = s
+	}
+	return out, rows.Err()
+}
+
+// PutLibrarySlugs records slugs for libraries that have none yet (a recorded slug never changes).
+func (a *Archive) PutLibrarySlugs(slugs map[string]string) error {
+	return a.tx(func(t *sql.Tx) error {
+		now := Now()
+		for k, s := range slugs {
+			if _, err := t.Exec("INSERT OR IGNORE INTO library_slug VALUES(?,?,?)", k, s, now); err != nil {
 				return err
 			}
 		}

@@ -1,14 +1,14 @@
 ---
 id: 004
 title: Remove dead code left in the web app after the move to v2
-status: open
+status: merged
 repo: shelf
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/004-web-dead-code
-pr:
+pr: https://github.com/fenndev/shelf/pull/2
 ---
 ## Goal
 The v2 move left unused exports and helpers in shelf/src/lib/server. Remove what nothing imports, without changing behaviour.

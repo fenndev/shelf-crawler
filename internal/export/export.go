@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 // Options for Build.
 type Options struct {
+	CoverDir  string           // optional on-disk API cover cache; read only during full export
 	Src       *sql.DB          // the crawler's working index (v1 schema)
 	Archive   *archive.Archive // id state and library records (read and written: new ids are recorded)
 	Out       string           // published path: a symlink to the newest generation, e.g. data/index/books.db
@@ -64,7 +66,20 @@ func Build(o Options) (st Stats, err error) {
 			return st, fmt.Errorf("registry: %w", err)
 		}
 	}
-	libs, byV1 := libraries(s, info, branches, reg, o.States, o.Kinds)
+	savedSlugs, err := o.Archive.LibrarySlugs()
+	if err != nil {
+		return st, err
+	}
+	libs, byV1 := libraries(s, info, branches, reg, o.States, o.Kinds, savedSlugs)
+	newSlugs := map[string]string{}
+	for _, x := range libs {
+		if _, ok := savedSlugs[slugKey(x)]; !ok {
+			newSlugs[slugKey(x)] = x.slug
+		}
+	}
+	if err := o.Archive.PutLibrarySlugs(newSlugs); err != nil {
+		return st, err
+	}
 
 	// works
 	works := clusterWorks(s.books)
@@ -99,13 +114,7 @@ func Build(o Options) (st Stats, err error) {
 	}
 	holds := map[hkey]*hold{}
 	var hOrder []hkey
-	score := func(a availRow) int64 {
-		s := a.owned.Int64
-		if a.always != 0 || a.avail.Int64 > 0 {
-			s += 1e6
-		}
-		return s
-	}
+	score := holdingScore
 	dropped := 0
 	for _, a := range s.avail {
 		l, w := byV1[a.lib], workOf[a.book]
@@ -201,15 +210,20 @@ func Build(o Options) (st Stats, err error) {
 	// authors: spellings of one person that ended up credited on the same work merge into one author
 	canon := mergeAuthors(s, workOf)
 
+	ratingOf := ratingsFor(o.Archive, s)
+
 	// ------------------------------------------------------------------ write
 	dir := filepath.Dir(o.Out)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return st, err
 	}
-	stamp := time.Now().UTC().Format("20060102T150405Z")
+	stamp := time.Now().UTC().Format("20060102T150405.000000Z")
 	builtAt := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	file := filepath.Join(dir, "books-"+stamp+".db")
-	for _, x := range []string{"", "-wal", "-shm", "-journal"} {
+	if _, err := os.Stat(file); err == nil {
+		return st, fmt.Errorf("export: %s already exists (another export at the same moment?)", file)
+	}
+	for _, x := range []string{"-wal", "-shm", "-journal"} {
 		os.Remove(file + x)
 	}
 	db, err := sql.Open("sqlite", "file:"+file+"?_pragma=journal_mode(OFF)&_pragma=synchronous(OFF)")
@@ -256,6 +270,7 @@ func Build(o Options) (st Stats, err error) {
 		}
 	}
 	// works
+	coverStatus := cachedCoverStatus(o.CoverDir, time.Now())
 	textOf := func(wk *work) []byte {
 		for _, b := range wk.books {
 			if t, ok := s.text[b.id]; ok && len(t) > 0 {
@@ -286,6 +301,7 @@ func Build(o Options) (st Stats, err error) {
 			}
 		}
 		desc := textOf(wk)
+		rt := ratingOf(wk)
 		var aid any
 		if b.authorID.Valid {
 			aid = canon[int(b.authorID.Int64)]
@@ -295,12 +311,13 @@ func Build(o Options) (st Stats, err error) {
 			twin = wk.twinOf
 		}
 		w.exec(`INSERT INTO work(id,edition_id,title,subtitle,author,author_id,series,series_id,series_pos,publisher,pub_date,lang,isbn,maturity,color,
-			has_cover,has_desc,pop,n_libs,n_editions,fmt_mask,family_id,twin_of,bundle,st,sa,pages,grade,lexile,interest)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			has_cover,has_desc,pop,n_libs,n_editions,fmt_mask,family_id,twin_of,bundle,st,sa,pages,grade,lexile,interest,
+			ol_key,rating,rating_n,want_to_read)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			wk.id, edID[b.rids[0]], b.title, nzs(b.subtitle, b.nullSub), nzs(b.author, b.nullAuthor), aid, nzs(b.series, b.nullSeries), b.seriesID,
 			b.seriesPos, nzs(b.publisher, b.nullPub), nzs(b.pubDate, b.nullDate), nzs(b.lang, b.nullLang), isbn, nzs(b.maturity, b.nullMature), b.color,
-			b2i(desc != nil), wk.pop, wk.nLibs, len(clustersRids(wk)), fmtOfWork[wk], wk.family, twin, b2i(wk.bundle), b.st, b.sa,
-			pages, grade, lexile, interest)
+			coverStatus[wk.id], b2i(desc != nil), wk.pop, wk.nLibs, len(clustersRids(wk)), fmtOfWork[wk], wk.family, twin, b2i(wk.bundle), b.st, b.sa,
+			pages, grade, lexile, interest, rt.key, rt.avg, rt.n, rt.want)
 		if desc != nil {
 			w.exec("INSERT INTO work_text(work_id, description) VALUES(?,?)", wk.id, desc)
 			if d := inflate(desc); d != "" {
@@ -395,7 +412,7 @@ func Build(o Options) (st Stats, err error) {
 		}
 	}
 	meta := map[string]string{
-		"schema_version": shelfcrawler.SchemaVersion, "built_at": builtAt, "version": builtAt + "/1", "archive_hwm": o.Archive.HighWater(),
+		"schema_version": shelfcrawler.SchemaVersion, "built_at": builtAt, "version": builtAt + "/" + stamp, "archive_hwm": o.Archive.HighWater(),
 		"generator": o.Generator, "similar_k": fmt.Sprint(o.SimilarK), "n_works": fmt.Sprint(len(works)), "n_libraries": fmt.Sprint(indexed),
 		"similar_at": builtAt, "source_merged_at": s.meta["merged_at"],
 	}
@@ -818,4 +835,38 @@ func b2i(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// cachedCoverStatus snapshots cache presence once; it never fetches or alters covers.
+func cachedCoverStatus(dir string, now time.Time) map[int]any {
+	out := map[int]any{}
+	if dir == "" {
+		return out
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasSuffix(name, "-s.jpg") {
+			id, err := strconv.Atoi(strings.TrimSuffix(name, "-s.jpg"))
+			if err == nil {
+				out[id] = 1
+			}
+		} else if strings.HasSuffix(name, ".none") {
+			id, err := strconv.Atoi(strings.TrimSuffix(name, ".none"))
+			if err != nil || out[id] == 1 {
+				continue
+			}
+			info, err := e.Info()
+			if err == nil && now.Sub(info.ModTime()) < 14*24*time.Hour {
+				out[id] = 0
+			}
+		}
+	}
+	return out
 }

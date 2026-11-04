@@ -1,14 +1,14 @@
 ---
 id: 003
 title: Bring docs/next-steps.md up to date with steps 3 to 5
-status: open
+status: merged
 repo: shelf-crawler
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/003-next-steps-doc
-pr:
+pr: https://github.com/fenndev/shelf-crawler/pull/4
 ---
 ## Goal
 docs/next-steps.md still describes steps 3 to 7 as future work. Steps 3, 4, 5 and most of 6 are done. Update the file so a
