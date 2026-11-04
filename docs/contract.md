@@ -73,9 +73,10 @@ migrations (`cover`, `library.held`, `job`). v2 moves all of that into the crawl
     working. A v2 work containing several v1 books keeps the lowest of their ids; the rest become aliases.
 * **`library.slug` is stable forever** (cookie, URLs, API `?lib=`). Libraries already indexed keep the slug they had in
   the v1 index (v1 cut slugs at 30 characters). Others get the source key lowercased with runs of other characters replaced
-  by `-`; OverDrive keys are unique, so collisions are not expected (if one happens, the later key, in key order, gets `-2`).
-  Caveat: rows for consortium members that have no key of their own (from `/branches` or the registry) take their slug from
-  the consortium key and the member's name, so a renamed member gets a new slug; a visitor's cookie then simply drops it. **`library.id` is stable only within one file**: never store it outside the index.
+  by `-`; consortium members with no key of their own (from `/branches` or the registry) get `<consortium key>-<member
+  name>`. A collision gets `-2`, `-3`…. The crawler records every slug it gives out (archive table `library_slug`), so a
+  library keeps its slug through renames and list changes, and a slug is never given to another library, even after its
+  library leaves the index. **`library.id` is stable only within one file**: never store it outside the index.
 * `edition.id`, `author.id`, `series.id`, `subject.id`, `tag.id`, `format.id`, `term.id` are stable only within one file.
   `author.id` and `series.id` appear in URLs today (`/author/<id>`, `/series/<id>`); the crawler keeps them stable across
   incremental updates and makes a best effort across rebuilds (assigned in a deterministic order), but the web app should
