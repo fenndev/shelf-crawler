@@ -63,6 +63,21 @@ github.com/fenndev/shelf (SvelteKit); this repository is the crawler and databas
 9. **Ratings (goal 5)** as a source plugin: Open Library (already archived per ISBN), BookWyrm (open, sparse), Hardcover
    (check its API terms).
 
+## Step 2 notes (Nov 2026)
+* Test data: Tacoma, Everett and Washington Anytime crawled fresh (3,830 requests at 2/s). 85,466 books -> 84,903 works,
+  87,051 editions, 113,067 holdings; export takes about 2 minutes on 4 cores (similar lists 1m40s).
+* Similar lists vs the web app's similar.js: 95% of the top 10 shared on Tacoma + Everett, 92.5% with Anytime added (the
+  inverted-file index is approximate for languages over 20k works; raise the probe count in similar.go for more recall).
+* Offline `rebuild` (network deliberately broken) then export: identical work ids, aliases and editions. The remaining
+  differences come from the working index (a live crawl stores no count for always-available titles where a rebuild stores
+  0, and 36 books choose a different representative edition) and from refitting the embedding model (75% top-10 overlap
+  between two fits, in line with earlier refits).
+* Shelf smoke tests on the rebuilt working index: 56 pass, 5 fail. 3 are `/libraries`, which reads the old Python worker's
+  `job` table that crawler-built indexes never had (Step 3 removes it); 2 need books these libraries don't hold.
+* Consortium detection needs each library's `/libraries/<key>` record in the archive. Crawls from now on store it; older
+  archives get it on the next `update` (one request per library). The Washington list crawls `anytime-puyallup` (a member
+  view); crawling `anytime` instead would give every member the shared collection.
+
 ## Constraints
 * **Goodreads** stopped issuing API keys in 2020; scraping breaks its terms. **Amazon/Kindle** reviews have no open API.
   Don't build either without a legitimate access path.
