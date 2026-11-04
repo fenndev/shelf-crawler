@@ -876,4 +876,3 @@ func (m *Merger) recount() {
 	m.exec("UPDATE library SET n_titles=(SELECT count(DISTINCT book_id) FROM avail WHERE lib_id=library.id)")
 	m.exec("INSERT OR REPLACE INTO meta(k,v) VALUES('n_books', (SELECT count(*) FROM book))")
 }
-
