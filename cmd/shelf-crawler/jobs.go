@@ -263,12 +263,6 @@ func (e *env) availability(lid int) error {
 		st.Exec(u.at, u.owned, u.avail, u.holds, u.wait, u.k.book, lid, u.k.rid)
 	}
 	st.Close()
-	bit := int64(1) << lid
-	if _, err := tx.Exec(`UPDATE book SET avail_mask = (avail_mask & ~?1) | CASE WHEN EXISTS (SELECT 1 FROM avail a WHERE a.book_id=book.id
-		AND a.lib_id=?2 AND (a.atype=1 OR a.avail>0)) THEN ?1 ELSE 0 END WHERE id IN (SELECT book_id FROM avail WHERE lib_id=?2)`, bit, lid); err != nil {
-		tx.Rollback()
-		return err
-	}
 	index.SetVersion(tx)
 	tx.Exec("UPDATE library SET avail_at=? WHERE id=?", archive.Now(), lid)
 	if err := tx.Commit(); err != nil {
