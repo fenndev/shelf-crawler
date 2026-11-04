@@ -26,4 +26,5 @@ tests from the web app's util.js) · internal/text. Root: schema.sql + contract_
 ## Delegated tasks (Codex and other agents)
 Small, well-specified tasks are queued in `handoff/tasks/` (both repositories share this queue). Before starting one, read
 `handoff/PROTOCOL.md`: claim the task, work on its own branch, stay inside its *Touch* list, run its *Acceptance* commands,
-and write a report in `handoff/results/`. If something needs a decision, report `blocked` instead of guessing.
+and open one pull request per task (draft while working) into the base branch; the owner merges. If something needs a
+decision, mark the task `blocked` instead of guessing.

@@ -8,6 +8,7 @@ to: codex
 claimed_by:
 base: ccr-c7b61e2f-vklavo
 branch: codex/004-web-dead-code
+pr:
 ---
 ## Goal
 The v2 move left unused exports and helpers in shelf/src/lib/server. Remove what nothing imports, without changing behaviour.
@@ -36,4 +37,4 @@ or anything a route imports.
 - For every removed name, `grep -rn "<name>" src scripts` returns nothing.
 
 ## Report
-Result template, with the list of removed names and the grep evidence.
+PR description template, with the list of removed names and the grep evidence.

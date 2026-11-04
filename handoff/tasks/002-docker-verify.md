@@ -8,6 +8,7 @@ to: codex
 claimed_by:
 base: ccr-c7b61e2f-vklavo
 branch: codex/002-docker-verify
+pr:
 ---
 ## Goal
 The images were written without a Docker daemon to test them. Build both, check the Compose example parses, and fix only
@@ -42,5 +43,5 @@ Run the crawler against OverDrive (no `run`, `add`, `seed`). Do not change appli
 - `docker compose config` exits 0.
 
 ## Report
-Result template, with each command's last lines of output and the image sizes. If Docker is not available, report
-`blocked` and say so.
+PR description template, with each command's last lines of output and the image sizes. If Docker is not available, mark the task
+`blocked` and say so in the draft PR.

@@ -8,6 +8,7 @@ to: codex
 claimed_by:
 base: ccr-c7b61e2f-vklavo
 branch: codex/001-budget-stops-crawl
+pr:
 ---
 ## Goal
 When the daily request budget is spent, `overdrive.Client` returns an error wrapping `overdrive.ErrBudget`. In
@@ -41,4 +42,4 @@ Change Client, the budget, the page cache, or how other errors are handled (a re
 - `gofmt -l .` prints nothing; `go vet ./...` and `go test ./...` pass.
 
 ## Report
-The result template from handoff/PROTOCOL.md, including the diff summary of crawl.go and the test output.
+The PR description template from handoff/PROTOCOL.md, including the diff summary of crawl.go and the test output.

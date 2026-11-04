@@ -8,6 +8,7 @@ to: codex
 claimed_by:
 base: ccr-c7b61e2f-vklavo
 branch: codex/006-contract-consistency
+pr:
 ---
 ## Goal
 The contract has been edited alongside fast-moving code. Find where it no longer matches what the code does. This is a
@@ -18,7 +19,7 @@ docs/contract.md · schema.sql · contract.go · internal/export/*.go · cmd/she
 shelf/src/lib/server/*.js
 
 ## Touch
-handoff/results/006-contract-consistency.md, and docs/contract.md for wording fixes only (each one listed in the report).
+docs/contract.md for wording fixes only (each one listed in the report).
 
 ## Do not
 Change schema.sql, contract.go, or any code. Do not change what the contract promises; if code and contract disagree on
@@ -37,4 +38,4 @@ behaviour, report it and leave both.
 - `go test ./...` passes (contract_test.go checks the doc still mentions every table and the version).
 
 ## Report
-Result template plus the table above.
+PR description template plus the table above.

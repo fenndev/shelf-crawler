@@ -8,6 +8,7 @@ to: codex
 claimed_by:
 base: ccr-c7b61e2f-vklavo
 branch: codex/005-web-unit-tests
+pr:
 ---
 ## Goal
 `src/lib/server/libraries.js` decides which collections a visitor can borrow from and how libraries are found. It is only
@@ -40,4 +41,4 @@ Change src/. Do not require a crawler or the network.
 - `npm run check` still passes; `npm test` runs unit, check and smoke in that order.
 
 ## Report
-Result template, with the full `npm run unit` output.
+PR description template, with the full `npm run unit` output.

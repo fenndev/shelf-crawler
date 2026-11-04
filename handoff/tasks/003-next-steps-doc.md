@@ -8,6 +8,7 @@ to: codex
 claimed_by:
 base: ccr-c7b61e2f-vklavo
 branch: codex/003-next-steps-doc
+pr:
 ---
 ## Goal
 docs/next-steps.md still describes steps 3 to 7 as future work. Steps 3, 4, 5 and most of 6 are done. Update the file so a
@@ -43,4 +44,4 @@ appear in commit messages, READMEs or docs/next-steps.md itself.
 - The file still has the sections Goals, Where things stand, Keep as-is, Steps, Constraints, How to verify, Open questions.
 
 ## Report
-Result template, with `git diff --stat` and the list of commit ids checked.
+PR description template, with `git diff --stat` and the list of commit ids checked.
