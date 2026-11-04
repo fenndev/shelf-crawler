@@ -51,7 +51,11 @@ pr:                     # PR URL(s), set when opened
 5. **Merge**: the **repository owner** merges. Agents do not merge, approve their own work, or merge each other's PRs.
    After the merge the task file is set to `status: merged` (by whoever next touches the queue).
 
-A task marked `repo: both` gets one PR per repository, each linking the other. A task can be withdrawn by setting
+**Where things go when the code is in shelf.** Task files always live here in shelf-crawler, so the claim commit (and the
+later status changes) go on a branch of the task's name in **shelf-crawler**, while the code goes on the same-named branch in
+the repository it changes. The pull request is opened in the repository with the code; when that is shelf, also open the
+draft PR for the claim in shelf-crawler, link the two, and keep the task file's `pr:` pointing at the code PR. A task marked
+`repo: both` gets one PR per repository, each linking the other. A task can be withdrawn by setting
 `status: blocked` with a reason; its PR is closed.
 
 ## The pull request description
