@@ -1,11 +1,11 @@
 ---
 id: 004
 title: Remove dead code left in the web app after the move to v2
-status: open
+status: claimed
 repo: shelf
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/004-web-dead-code
 pr:
