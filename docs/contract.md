@@ -336,10 +336,13 @@ in a separate app database, not in `books.db`). `/v1/ratings/…` is reserved fo
 
 ## 12. Known limitations inherited from the web app's rules
 
-The same-work rules are a literal port of the web app's (`internal/match`, pinned by golden tests generated from
-`util.js`), so they keep its known mistakes, now applied once at build time instead of on every page:
-* identical titles merge before subtitles are compared, so "Libby Loves Science: Mix and Measure" and "…: States of
-  Matter", or workbooks for different grades, become one work;
+The same-work rules are a port of the web app's (`internal/match`, pinned by golden tests generated from `util.js`) with
+one deliberate change: identical titles whose subtitles both name something and share no word are two works ("Libby Loves
+Science: Mix and Measure" / "…: States of Matter", "The Hallowed Isle: The Book of the Sword" / "…of the Spear"), unless
+one subtitle reads as an edition blurb ("A Penguin Enriched eBook Classic", "HTML Edition"). On the test data that split
+184 pairs of distinct books and kept 25 blurb pairs together. The golden test allows exactly that difference. Still open:
+* subtitles that differ only by a number or grade still merge (workbooks "Summer Before Grade 2" / "Grade K", "Century,
+  Book 1" / "Book 2");
 * "Title" merges with "Title: other-work subtitle" (the web app's issue F2), and volume numbers that appear only in the
   subtitle ("Century, Book 1" / "Book 2") are not seen;
 * CJK volume markers (上/中/下) and bracketed Roman numerals are not seen as volumes, series twins are not checked for author,
