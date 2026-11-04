@@ -1,11 +1,11 @@
 ---
 id: 002
 title: Verify both Docker images build and the Compose file is valid; add the crawler's .dockerignore
-status: open
+status: claimed
 repo: both
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/002-docker-verify
 pr:
