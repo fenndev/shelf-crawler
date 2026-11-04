@@ -1,7 +1,7 @@
 # Shelf ⇄ shelf-crawler contract (index schema `2.0`, crawler API `v1`)
 
-Status: agreed design for Step 1 of `docs/next-steps.md`, Nov 2026. Neither codebase implements it yet: Step 2 makes the
-crawler write it, Step 3 makes the web app read it, Step 4 adds the HTTP API.
+Status: Nov 2026. The crawler writes it (Step 2: `shelf-crawler export`, `internal/export`). The web app does not read it
+yet (Step 3), and the HTTP API does not exist yet (Step 4).
 
 There are two interfaces between the repositories, and nothing else:
 
@@ -55,20 +55,22 @@ migrations (`cover`, `library.held`, `job`). v2 moves all of that into the crawl
 ## 4. Identity and stability
 
 * **`work.id` is stable and is the public book id** (`/book/<id>`, saved lists in visitors' browsers, cover URLs).
-  - The crawler remembers which id belongs to which cluster in the archive (a new, append-only table; existing archive tables
-    are untouched), keyed by an *anchor edition*: the first reserve id ever seen for that work. `rebuild` reproduces the same
-    ids from the archive alone.
+  - The crawler keeps the id state in the archive, in two new tables (existing archive tables are untouched): `work_anchor`
+    records, once and for ever, the *anchor edition* each id was created for (a reserve id), and `work_rid` records which id
+    each edition belonged to at the last build. `rebuild` reproduces the same ids from the archive alone, whatever ids the
+    working index happens to assign (`internal/export/ids.go`, tested in `ids_test.go` and `export_test.go`).
   - **Merge**: when matching improves and two works become one, the lower id survives and the other is listed in
     `work_alias(old_id, work_id)`. The web app answers a request for `old_id` with a permanent redirect.
-  - **Split**: the id stays with the part that contains its anchor edition; the other part gets a new id.
+  - **Split**: the id stays with the part that contains its anchor edition; the other part gets a new id (and keeps it).
+  - **Anchor edition withdrawn**, other editions still held: the id stays with the work holding most of its editions.
   - **Withdrawn everywhere**: the work leaves `work` and gets a `work_alias` row with `work_id` NULL ("no longer in any
     library"). If a library adds it back, it returns under the same id.
   - Ids are never reused.
   - **First v2 build**: ids are seeded from the v1 `books.db` (v1 `edition.rid → book_id`), so today's `/book/<id>` links keep
     working. A v2 work containing several v1 books keeps the lowest of their ids; the rest become aliases.
-* **`library.slug` is stable forever** (cookie, URLs, API `?lib=`). It is the source key lowercased with runs of other
-  characters replaced by `-`; OverDrive keys are unique, so collisions are not expected (if one happens, the later key, in
-  key order, gets `-2`). **`library.id` is stable only within one file**: never store it outside the index.
+* **`library.slug` is stable forever** (cookie, URLs, API `?lib=`). Libraries already indexed keep the slug they had in
+  the v1 index (v1 cut slugs at 30 characters). Others get the source key lowercased with runs of other characters replaced
+  by `-`; OverDrive keys are unique, so collisions are not expected (if one happens, the later key, in key order, gets `-2`). **`library.id` is stable only within one file**: never store it outside the index.
 * `edition.id`, `author.id`, `series.id`, `subject.id`, `tag.id`, `format.id`, `term.id` are stable only within one file.
   `author.id` and `series.id` appear in URLs today (`/author/<id>`, `/series/<id>`); the crawler keeps them stable across
   incremental updates and makes a best effort across rebuilds (assigned in a deterministic order), but the web app should
@@ -92,6 +94,14 @@ WITH RECURSIVE mine(id) AS (
   UNION SELECT l.parent_id FROM library l JOIN mine ON l.id = mine.id WHERE l.parent_id IS NOT NULL)
 SELECT id FROM mine;
 ```
+
+How the crawler finds consortia: OverDrive's `/libraries/<key>` record (archived once per library, table `library_info`)
+lists `accounts`. Libraries sharing a `websiteId` share a collection; the key whose accounts are exactly `[-1]` is the
+consortium itself (e.g. `anytime`), and keys flagged as consortium in the same website are its members (e.g.
+`anytime-puyallup`, accounts `[-1, 98]`, 98 being its Advantage account). Directory entries that were never fetched are
+placed by the directory's `websiteId`. When both a member and its consortium are crawled, the member's rows that the
+consortium also holds are dropped (they are the shared collection); when only a member is crawled, its rows stay as they
+are, so index the consortium's own key to give every member the shared collection.
 
 The web app computes this set once per request (it is a handful of ids) and uses it everywhere below as `:libs`. When it shows
 which library holds a book, a holding at an ancestor is shown under the visitor's own library name ("via WA Anytime"). A library
@@ -117,16 +127,21 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
   borrowable (always available, else most copies free now, else most owned), `editions` counts them and `fmts` is the union of
   their formats. `owned`/`avail`/`holds`/`wait` are as of `avail_at`; NULL means never observed. These are the *crawled*
   values; live values come from the API (§11.2).
-* `similar`: the final neighbour list for each work, best first, already deduplicated (no other edition or language of the
+* `similar`: the final neighbour list for each work, best first, with a short `why` ("Same series · Fantasy"), already deduplicated (no other edition or language of the
   work itself; at most 3 per author or series) and restricted to the work's language. It is **not** filtered by library: the
   reader keeps the neighbours that `:libs` hold and takes the first N. Length is `meta.similar_k` (default 60; a work may have
-  fewer). v1's `embed` table is gone; vectors and the model stay inside the crawler.
+  fewer). v1's `embed` table is gone; vectors and the model stay inside the crawler. The ranking is the web app's
+  `similar.js` (dense neighbours, series and author siblings, the popular books of the seed's BISAC shelf, reciprocal-rank
+  fusion); on the Tacoma + Everett test data the precomputed lists share 95% of their top 10 and top 30 with what the web
+  app computed at query time.
 * `author` (canonical person; `name` is the most common spelling), `author_name` (other spellings, merged), `work_author`,
   `series`, `subject` + `work_subject` (broad genres), `tag` + `work_tag` (finer labels, `tag.type` open-ended), `format`
   (`id` is the bit in `fmt_mask` / `fmts`).
 * Text search, same as v1 with `book` renamed: `fts_book`, `fts_tri` (+ `fts_tri_v` vocabulary) and `fts_desc` have
-  rowid = `work.id`; `fts_author` has rowid = `author.id` and may hold one row per spelling; `term` + `spell` are the
+  rowid = `work.id`; `fts_book` indexes the representative edition, with the other editions' titles, subtitles and authors
+  added to `extra`. `fts_author` has rowid = `author.id`, one row holding every spelling; `term` + `spell` are the
   spelling-correction vocabulary.
+* `work.has_cover` stays NULL until the crawler serves covers (Step 4); until then the web app keeps its own cover chain.
 * `meta`: §3.
 
 ## 7. Rules for the web app
@@ -149,8 +164,10 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
   symlink `books.db → books-<built_at>.db` (create a temporary symlink, `rename` it over). SQLite resolves symlinks, so `-wal`
   and `-shm` files belong to the real file and never mix between generations. Old files are deleted after a grace period
   (default 1 hour) once no reader should hold them.
-* **Incremental updates** (daily `update`, `availability`, `details`, results written back from the API) modify the current
-  file in place, in short WAL transactions, and set a new `meta.version` in the same transaction.
+* **Incremental updates** (daily `update`, `availability`, `details`, results written back from the API) will modify the
+  current file in place, in short WAL transactions, and set a new `meta.version` in the same transaction. Step 2 publishes
+  full builds only: `shelf-crawler export` (and `rebuild`, and the daily `run` after its jobs) writes a new generation. At
+  Washington scale that takes about a minute.
 * Readers therefore see either a whole new file (new `built_at`) or a consistent in-place change (new `version`); never a
   half-built index.
 
@@ -281,7 +298,17 @@ The web app keeps its own admin gate (`ADMIN_TOKEN`, sessions) in front of its p
 `/v1/patron/…` is reserved for borrowing and holds (Step 8: card + PIN sign-in through OverDrive's Circulation API, tokens
 in a separate app database, not in `books.db`). `/v1/ratings/…` is reserved for Step 9.
 
-## 12. Decisions for the owner
+## 12. Known limitations inherited from the web app's rules
+
+The same-work rules are a literal port of the web app's (`internal/match`, pinned by golden tests generated from
+`util.js`), so they keep its known mistakes, now applied once at build time instead of on every page:
+* identical titles merge before subtitles are compared, so "Libby Loves Science: Mix and Measure" and "…: States of
+  Matter", or workbooks for different grades, become one work;
+* "Title" merges with "Title: other-work subtitle" (the web app's issue F2), and volume numbers that appear only in the
+  subtitle ("Century, Book 1" / "Book 2") are not seen;
+* see the web app's AGENTS.md (F1-F4) for the rest. Fixing them is now a crawler change plus a golden-test update.
+
+## 13. Decisions for the owner
 
 These don't block Step 2, but change details if answered differently:
 * `similar_k = 60` (about 12 M rows, ~150 MB, for Washington's ~200k works; about 1–2 GB at a few million works nationally).

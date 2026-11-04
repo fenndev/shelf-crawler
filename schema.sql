@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS similar(
   work_id INTEGER NOT NULL,
   rank INTEGER NOT NULL,            -- 1 = most similar
   neighbour_id INTEGER NOT NULL,
+  why TEXT,                         -- short reason for people: "Same series · Fantasy", "Similar description"
   PRIMARY KEY(work_id, rank)) WITHOUT ROWID;
 
 -- ------------------------------------------------------------------ people, series, genres, tags, formats

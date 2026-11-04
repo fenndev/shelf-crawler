@@ -791,6 +791,7 @@ func (m *Merger) addBook(members []LibRec, tids []string) int {
 		subStr = sub.(string)
 	}
 	m.exec("INSERT INTO fts_book(rowid,title,subtitle,author,series,extra) VALUES(?,?,?,?,?,?)", bid, title, subStr, allauth, rep.Series, strings.Join(extra, " "))
+	m.exec("INSERT OR REPLACE INTO book_fts VALUES(?,?,?,?,?,?)", bid, title, subStr, allauth, rep.Series, strings.Join(extra, " "))
 	m.exec("INSERT INTO fts_tri(rowid,name) VALUES(?,?)", bid, text.Fold(title+" "+subStr))
 	done := map[string]bool{}
 	for _, t := range text.Toks(title + " " + subStr + " " + allauth + " " + rep.Series) {
@@ -853,7 +854,7 @@ func (m *Merger) deleteBooks(ids []int) {
 		for _, t := range []string{"fts_book", "fts_tri", "fts_desc"} {
 			m.exec("DELETE FROM "+t+" WHERE rowid=?", i)
 		}
-		for _, t := range []string{"book_text", "embed", "edition", "isbn", "avail", "book_author", "book_subject", "book_tags"} {
+		for _, t := range []string{"book_text", "book_fts", "embed", "edition", "isbn", "avail", "book_author", "book_subject", "book_tags"} {
 			m.exec("DELETE FROM "+t+" WHERE book_id=?", i)
 		}
 		if w, ok := m.bookWk[i]; ok {

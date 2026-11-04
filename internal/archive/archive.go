@@ -50,6 +50,13 @@ CREATE TABLE IF NOT EXISTS avail_hist(lib TEXT NOT NULL, tid TEXT NOT NULL, at T
   holds INTEGER, wait INTEGER, always INTEGER);
 CREATE INDEX IF NOT EXISTS avail_hist_t ON avail_hist(lib, tid, at);
 CREATE TABLE IF NOT EXISTS ol(isbn TEXT PRIMARY KEY, fetched TEXT NOT NULL, body BLOB) WITHOUT ROWID;
+-- added for index v2 (existing tables above are unchanged):
+-- raw /libraries/<key> record, fetched once per library (its accounts and websiteId say which consortium a library belongs to)
+CREATE TABLE IF NOT EXISTS library_info(key TEXT PRIMARY KEY, fetched TEXT NOT NULL, body BLOB) WITHOUT ROWID;
+-- public work ids (docs/contract.md section 4): the edition each id was created for (never changes) ...
+CREATE TABLE IF NOT EXISTS work_anchor(id INTEGER PRIMARY KEY, rid TEXT NOT NULL, created TEXT NOT NULL);
+-- ... and the id each edition belonged to at the last build
+CREATE TABLE IF NOT EXISTS work_rid(rid TEXT PRIMARY KEY, id INTEGER NOT NULL) WITHOUT ROWID;
 `
 
 // Now is the archive's timestamp format.
@@ -542,4 +549,95 @@ func (a *Archive) importEnrich(src string) error {
 		a.Log.Printf("archive: imported %d records from %s", n, src)
 	}
 	return a.SetFlag("enrich_imported", fmt.Sprintf("%s (%d records)", Now(), n))
+}
+
+// ------------------------------------------------------------------ library records (consortium membership)
+
+// PutLibraryInfo stores the raw /libraries/<key> record.
+func (a *Archive) PutLibraryInfo(key string, body []byte) error {
+	_, err := a.DB.Exec("INSERT OR REPLACE INTO library_info VALUES(?,?,?)", key, Now(), Pack(body))
+	return err
+}
+
+// LibraryInfo: raw /libraries/<key> records by key.
+func (a *Archive) LibraryInfo() (map[string]json.RawMessage, error) {
+	rows, err := a.DB.Query("SELECT key, body FROM library_info")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]json.RawMessage{}
+	for rows.Next() {
+		var k string
+		var b []byte
+		rows.Scan(&k, &b)
+		out[k] = Unpack(b)
+	}
+	return out, rows.Err()
+}
+
+// ------------------------------------------------------------------ work ids
+
+// WorkIDs is the id state carried from build to build.
+type WorkIDs struct {
+	Anchor map[int]string // id -> the edition it was created for
+	RidID  map[string]int // edition -> its id at the last build
+}
+
+// WorkIDs loads the id state (empty maps before the first v2 build).
+func (a *Archive) WorkIDs() (WorkIDs, error) {
+	w := WorkIDs{Anchor: map[int]string{}, RidID: map[string]int{}}
+	rows, err := a.DB.Query("SELECT id, rid FROM work_anchor")
+	if err != nil {
+		return w, err
+	}
+	for rows.Next() {
+		var id int
+		var rid string
+		rows.Scan(&id, &rid)
+		w.Anchor[id] = rid
+	}
+	rows.Close()
+	rows, err = a.DB.Query("SELECT rid, id FROM work_rid")
+	if err != nil {
+		return w, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int
+		var rid string
+		rows.Scan(&rid, &id)
+		w.RidID[rid] = id
+	}
+	return w, rows.Err()
+}
+
+// PutWorkIDs records new anchors (existing ones never change) and the current edition -> id assignment.
+func (a *Archive) PutWorkIDs(newAnchors map[int]string, ridID map[string]int) error {
+	return a.tx(func(t *sql.Tx) error {
+		now := Now()
+		for id, rid := range newAnchors {
+			if _, err := t.Exec("INSERT OR IGNORE INTO work_anchor VALUES(?,?,?)", id, rid, now); err != nil {
+				return err
+			}
+		}
+		st, err := t.Prepare("INSERT INTO work_rid VALUES(?,?) ON CONFLICT(rid) DO UPDATE SET id=excluded.id WHERE id != excluded.id")
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		for rid, id := range ridID {
+			if _, err := st.Exec(rid, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// HighWater: the newest listing or availability observation in the archive.
+func (a *Archive) HighWater() string {
+	var s sql.NullString
+	a.DB.QueryRow("SELECT max(x) FROM (SELECT max(last_seen) x FROM listing UNION ALL SELECT max(at) FROM avail_last)").Scan(&s)
+	return s.String
 }

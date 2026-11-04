@@ -34,8 +34,13 @@ github.com/fenndev/shelf (SvelteKit); this repository is the crawler and databas
    - a precomputed `similar(work_id, neighbour_id, rank)` table;
    - `meta.schema_version`.
    The web app opens the index read-only and refuses a major version it doesn't know.
-2. **Crawler writes v2.** Build it from the archive (`rebuild` must produce it offline). Work matching happens only here.
-   Model consortia: members inherit the parent's collection plus their own Advantage titles.
+2. **Crawler writes v2.** ✅ Done: `shelf-crawler export` (also run by `rebuild` and daily by `run`) publishes
+   `data/index/books.db` from the working index and the archive, offline. Same-work rules ported to `internal/match`
+   (golden tests from the web app's util.js); stable work ids seeded from v1 ids and kept in the archive; holdings;
+   consortia from archived `/libraries/<key>` records; similar lists matching the web app's 95% at top 10. See contract.md
+   §12 for the matching mistakes inherited from the web app, and the Step 2 notes below. Original brief: build it from the
+   archive (`rebuild` must produce it offline). Work matching happens only here. Model consortia: members inherit the
+   parent's collection plus their own Advantage titles.
 3. **Website reads v2.** Library filters become holdings queries. Delete the website's query-time dedupe, its schema
    migrations and its upstream fetching. Keep the UI, and keep `npm run smoke` green throughout.
 4. **Crawler API** (a small HTTP server, `shelf-crawler serve`):

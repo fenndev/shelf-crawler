@@ -1,0 +1,169 @@
+package export
+
+import (
+	"database/sql"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"testing"
+
+	shelfcrawler "github.com/fenndev/shelf-crawler"
+	"github.com/fenndev/shelf-crawler/internal/archive"
+	"github.com/fenndev/shelf-crawler/internal/index"
+)
+
+// fixture: a working index with three libraries (a consortium, one of its members, and a plain library) and five books,
+// two of which are editions of one work ("Frankenstein" under two author spellings).
+func fixture(t *testing.T) (*sql.DB, *archive.Archive, string) {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := index.Open(filepath.Join(dir, "books.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	quiet := log.New(io.Discard, "", 0)
+	a, err := archive.Open(filepath.Join(dir, "archive.db"), dir, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO library(id,slug,key,name,site,crawled_at,avail_at) VALUES
+		(0,'tacoma','tacoma','Tacoma Public Library','tacoma','2026-11-01T00:00:00Z','2026-11-02T00:00:00Z'),
+		(1,'anytime','anytime','Washington Anytime Library','anytime','2026-11-01T00:00:00Z',NULL),
+		(2,'anytime-puyallup','anytime-puyallup','Washington Anytime Library','anytime-puyallup','2026-11-01T00:00:00Z',NULL)`)
+	exec(`INSERT INTO library_directory(key,name,fulfillment,website_id,consortium,home,norm) VALUES
+		('anytime','Washington Anytime Library','nwdlc',290,1,NULL,'washington anytime library'),
+		('anytime-puyallup','Washington Anytime Library','nwdlc',290,1,NULL,'washington anytime library'),
+		('whatcom','Whatcom County Library System','nwdlc',290,1,NULL,'whatcom county library system'),
+		('spl','Seattle Public Library','spl',1,0,NULL,'seattle public library')`)
+	a.PutLibraryInfo("anytime", []byte(`{"websiteId":290,"isConsortium":true,"accounts":[-1]}`))
+	a.PutLibraryInfo("anytime-puyallup", []byte(`{"websiteId":290,"isConsortium":true,"accounts":[-1,98]}`))
+	books := []struct {
+		id                 int
+		title, author, rid string
+		pop                int
+	}{
+		{10, "Frankenstein", "Mary Shelley", "r-frank-1", 500},
+		{11, "Frankenstein", "Mary W. Shelley", "r-frank-2", 300},
+		{12, "Dracula", "Bram Stoker", "r-drac", 400},
+		{13, "Carmilla", "J. Sheridan Le Fanu", "r-carm", 100},
+		{14, "The Vampyre", "John Polidori", "r-vamp", 50},
+	}
+	for _, b := range books {
+		exec(`INSERT INTO book(id,title,author,lang,pop,n_libs,st,sa) VALUES(?,?,?,'en',?,1,?,?)`, b.id, b.title, b.author, b.pop, b.title, b.author)
+		exec(`INSERT INTO edition(rid,book_id,tid) VALUES(?,?,?)`, b.rid, b.id, "t"+b.rid)
+	}
+	avail := func(book, lib int, rid string, avail int) {
+		exec(`INSERT INTO avail(book_id,lib_id,rid,tid,fmts,atype,owned,avail,holds) VALUES(?,?,?,?,1,0,2,?,0)`, book, lib, rid, "t"+rid, avail)
+	}
+	avail(10, 0, "r-frank-1", 0)
+	avail(11, 0, "r-frank-2", 1) // the borrowable edition at Tacoma
+	avail(12, 1, "r-drac", 0)    // consortium
+	avail(12, 2, "r-drac", 0)    // the member sees the shared copy too: dropped
+	avail(13, 2, "r-carm", 1)    // the member's own Advantage title: kept
+	avail(14, 0, "r-vamp", 0)
+	return db, a, filepath.Join(dir, "index", "books.db")
+}
+
+func build(t *testing.T, db *sql.DB, a *archive.Archive, out string) *sql.DB {
+	t.Helper()
+	if _, err := Build(Options{Src: db, Archive: a, Out: out, States: map[string]string{"tacoma": "WA"}, Generator: "test",
+		Log: log.New(io.Discard, "", 0)}); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := sql.Open("sqlite", "file:"+out+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { v2.Close() })
+	return v2
+}
+
+func one[T any](t *testing.T, db *sql.DB, q string, args ...any) T {
+	t.Helper()
+	var v T
+	if err := db.QueryRow(q, args...).Scan(&v); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return v
+}
+
+func TestBuild(t *testing.T) {
+	db, a, out := fixture(t)
+	v2 := build(t, db, a, out)
+
+	if fi, err := os.Lstat(out); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("%s is not a symlink", out)
+	}
+	if v := one[string](t, v2, "SELECT v FROM meta WHERE k='schema_version'"); v != shelfcrawler.SchemaVersion {
+		t.Fatalf("schema_version %q", v)
+	}
+	if v := one[int](t, v2, "PRAGMA user_version"); v != 2 {
+		t.Fatalf("user_version %d", v)
+	}
+	// ids: v1 ids are kept; the two Frankenstein editions are one work under the lower id, 11 redirects to it
+	if n := one[int](t, v2, "SELECT count(*) FROM work"); n != 4 {
+		t.Fatalf("%d works, want 4", n)
+	}
+	if n := one[int](t, v2, "SELECT n_editions FROM work WHERE id=10"); n != 2 {
+		t.Fatalf("Frankenstein has %d editions", n)
+	}
+	if to := one[int](t, v2, "SELECT work_id FROM work_alias WHERE old_id=11"); to != 10 {
+		t.Fatalf("11 -> %d", to)
+	}
+	// holding at Tacoma describes the borrowable edition and counts both
+	if rid := one[string](t, v2, "SELECT e.rid FROM holding h JOIN edition e ON e.id=h.edition_id JOIN library l ON l.id=h.lib_id WHERE h.work_id=10 AND l.slug='tacoma'"); rid != "r-frank-2" {
+		t.Fatalf("best edition %s", rid)
+	}
+	if n := one[int](t, v2, "SELECT editions FROM holding h JOIN library l ON l.id=h.lib_id WHERE h.work_id=10 AND l.slug='tacoma'"); n != 2 {
+		t.Fatalf("editions %d", n)
+	}
+	// consortium: anytime is the parent of anytime-puyallup and of the directory-only whatcom; spl stands alone
+	if k := one[string](t, v2, "SELECT kind FROM library WHERE slug='anytime'"); k != "consortium" {
+		t.Fatalf("anytime kind %s", k)
+	}
+	for _, m := range []string{"anytime-puyallup", "whatcom"} {
+		if p := one[string](t, v2, "SELECT p.slug FROM library l JOIN library p ON p.id=l.parent_id WHERE l.slug=?", m); p != "anytime" {
+			t.Fatalf("%s parent %s", m, p)
+		}
+	}
+	if n := one[int](t, v2, "SELECT count(*) FROM library WHERE slug='spl' AND parent_id IS NULL AND indexed=0"); n != 1 {
+		t.Fatal("spl should be a directory-only library without a parent")
+	}
+	// the member keeps only its Advantage title
+	if n := one[int](t, v2, "SELECT count(*) FROM holding h JOIN library l ON l.id=h.lib_id WHERE l.slug='anytime-puyallup'"); n != 1 {
+		t.Fatalf("member holdings %d, want 1 (Carmilla)", n)
+	}
+	// the contract's "collections I can borrow from" query: whatcom (not crawled) inherits the consortium's Dracula
+	var got int
+	if err := v2.QueryRow(`WITH RECURSIVE mine(id) AS (SELECT id FROM library WHERE slug IN (SELECT value FROM json_each(?))
+		UNION SELECT l.parent_id FROM library l JOIN mine ON l.id=mine.id WHERE l.parent_id IS NOT NULL)
+		SELECT count(*) FROM holding WHERE lib_id IN (SELECT id FROM mine)`, `["whatcom"]`).Scan(&got); err != nil || got != 1 {
+		t.Fatalf("whatcom borrowable holdings %d (%v)", got, err)
+	}
+	if s := one[string](t, v2, "SELECT state FROM library WHERE slug='tacoma'"); s != "WA" {
+		t.Fatalf("state %s", s)
+	}
+	if n := one[int](t, v2, "SELECT count(*) FROM fts_book WHERE fts_book MATCH 'shelley'"); n != 1 {
+		t.Fatalf("fts: %d", n)
+	}
+
+	// a second build from a working index rebuilt with different v1 ids keeps every public id
+	db.Exec("UPDATE avail SET book_id = book_id + 100")
+	db.Exec("UPDATE edition SET book_id = book_id + 100")
+	db.Exec("UPDATE book SET id = id + 100")
+	v2b := build(t, db, a, out)
+	for _, q := range []string{"SELECT group_concat(id) FROM (SELECT id FROM work ORDER BY id)", "SELECT group_concat(old_id||'>'||work_id) FROM work_alias"} {
+		if x, y := one[string](t, v2, q), one[string](t, v2b, q); x != y {
+			t.Fatalf("ids changed across rebuilds: %s vs %s", x, y)
+		}
+	}
+}

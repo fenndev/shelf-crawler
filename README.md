@@ -5,7 +5,8 @@ index the [Shelf](https://github.com/fenndev/shelf) web app reads. One static Go
 
 ```
 data/archive.db     everything fetched, kept forever (raw OverDrive metadata and listings, availability history, Open Library answers)
-data/books.db       the search index the web app opens (rebuildable from the archive with no network)
+data/books.db       the working index: crawls merge into it incrementally (v1 schema; the web app reads it until it moves to v2)
+data/index/books.db the published v2 index (docs/contract.md): a symlink to the newest data/index/books-<time>.db
 data/similar_model.gob, data/directory.json, data/crawl.lock
 ```
 
@@ -22,12 +23,13 @@ shelf-crawler availability --all         # copies / holds / wait for every known
 shelf-crawler refresh --all              # full re-crawl: also finds withdrawn titles (Tacoma ~280 requests, KCLS ~11k)
 shelf-crawler details                    # reading levels (OverDrive) + page counts (Open Library), never asked twice
 shelf-crawler similar                    # refit the similar-books model on every work
-shelf-crawler rebuild [--out PATH]       # books.db from the archive with no network at all
+shelf-crawler rebuild [--out PATH]       # books.db from the archive with no network at all, then export
+shelf-crawler export                     # publish the v2 index from books.db + the archive (no network, ~1 min for Washington)
 shelf-crawler remove tacoma | list | directory
-shelf-crawler run                        # daemon: seed if empty, then every day at RUN_AT: update (refresh on the 1st), availability, details
+shelf-crawler run                        # daemon: seed if empty, then every day at RUN_AT: update (refresh on the 1st), availability, details, export
 ```
 
-Environment: `SHELF_DATA` (default `./data`), `EBOOKS_DB`, `SHELF_ARCHIVE`, `CRAWL_RPS` (requests per second, default 2),
+Environment: `SHELF_DATA` (default `./data`), `EBOOKS_DB`, `SHELF_INDEX` (default `$SHELF_DATA/index/books.db`), `SHELF_ARCHIVE`, `CRAWL_RPS` (requests per second, default 2),
 `SEED_KEYS` (for `run`: comma-separated OverDrive keys, or `all` for the Washington list; default `tacoma,everett,anytime-puyallup`),
 `RUN_AT` (daily time, default `03:30`, container local time; set `TZ`). One job runs at a time (`data/crawl.lock`).
 
@@ -54,6 +56,12 @@ The web app mounts the same volume (it reads `books.db`, writes `covers/`). See 
   subjects, tags, FTS5 tables, a SymSpell-style spelling index; derive lead authors and series (same-name series by different
   authors are split); reading levels and page counts; similar-book vectors (TF-IDF + category tokens → randomized SVD →
   256 int8 per work, the format the web app's `similar.js` reads).
+* **Export** (`internal/export`, `internal/match`): the v2 index the contract describes. Books from the working index are
+  grouped into works with the web app's same-work rules (ported literally, pinned by golden tests generated from its
+  `util.js`), given stable public ids (kept in the archive, seeded from the v1 book ids so existing links work), turned into
+  holdings per library, placed in consortia (from each library's archived `/libraries/<key>` record), and given precomputed
+  similar-book lists (the web app's ranking; an inverted-file index keeps it fast for large languages). Written to a new file,
+  then published by swapping a symlink.
 * **Normalisation** (`internal/text`): titles, authors, ISBNs, HTML, series keys. Golden tests generated from the Python
   pipeline pin the exact behaviour, because book identity in existing indexes depends on it.
 
@@ -69,6 +77,6 @@ identical same-series and same-author shares). Shelf's smoke tests pass on the G
 
 ## Limits
 
-* At most 52 libraries per index (`library.id` is a bit in `book.lib_mask`). National coverage needs a holdings table
-  (see docs/design.md).
+* The working index still holds at most 52 libraries (`library.id` is a bit in `book.lib_mask`). The v2 index has no such
+  limit; lifting it from the working index is part of moving the web app to v2 (docs/next-steps.md).
 * The thunder API is public but undocumented. Keep `CRAWL_RPS` low.

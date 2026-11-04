@@ -71,3 +71,5 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_tri_v USING fts5vocab(fts_tri, 'row');
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_desc USING fts5(description, content='', contentless_delete=1,
   tokenize='porter unicode61 remove_diacritics 2', detail=none);
 CREATE TABLE IF NOT EXISTS embed(book_id INTEGER PRIMARY KEY, v BLOB);  -- similar-books vectors (similar.go)
+-- the text each work was indexed under in fts_book (contentless, so it can't be read back): the v2 export copies it
+CREATE TABLE IF NOT EXISTS book_fts(book_id INTEGER PRIMARY KEY, title TEXT, subtitle TEXT, author TEXT, series TEXT, extra TEXT);

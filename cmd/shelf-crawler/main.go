@@ -10,12 +10,14 @@
 //	shelf-crawler remove <slug>
 //	shelf-crawler details                         reading levels (OverDrive) + page counts (Open Library), never asked twice
 //	shelf-crawler similar                         refit the similar-books model on every work
-//	shelf-crawler rebuild [--out PATH]            rebuild books.db from the archive with no network at all
+//	shelf-crawler rebuild [--out PATH]            rebuild books.db from the archive with no network at all, then export
+//	shelf-crawler export                          publish the v2 index (docs/contract.md) from books.db + the archive, no network
 //	shelf-crawler directory                       re-download Libby's library directory (~550 requests)
 //	shelf-crawler list
 //	shelf-crawler run                             seed if empty, then the daily schedule (update + availability + details; full refresh on the 1st)
 //
-// Environment: SHELF_DATA (data directory, default ./data), EBOOKS_DB, SHELF_ARCHIVE, CRAWL_RPS (default 2),
+// Environment: SHELF_DATA (data directory, default ./data), EBOOKS_DB (working index, v1), SHELF_INDEX (published v2 index,
+// default $SHELF_DATA/index/books.db), SHELF_ARCHIVE, CRAWL_RPS (default 2),
 // SEED_KEYS (for run; comma-separated keys or "all"; default tacoma,everett,anytime-puyallup), RUN_AT (daily time, default 03:30).
 package main
 
@@ -41,8 +43,8 @@ import (
 var logger = log.New(os.Stdout, "", log.LstdFlags)
 
 type config struct {
-	data, db, archive, model, directory string
-	rps                                 float64
+	data, db, archive, model, directory, index string
+	rps                                        float64
 }
 
 func getenv(k, def string) string {
@@ -56,7 +58,8 @@ func loadConfig() config {
 	data := getenv("SHELF_DATA", "data")
 	rps, _ := strconv.ParseFloat(getenv("CRAWL_RPS", "2"), 64)
 	return config{data: data, db: getenv("EBOOKS_DB", filepath.Join(data, "books.db")), archive: getenv("SHELF_ARCHIVE", filepath.Join(data, "archive.db")),
-		model: filepath.Join(data, "similar_model.gob"), directory: filepath.Join(data, "directory.json"), rps: rps}
+		model: filepath.Join(data, "similar_model.gob"), directory: filepath.Join(data, "directory.json"), rps: rps,
+		index: getenv("SHELF_INDEX", filepath.Join(data, "index", "books.db"))}
 }
 
 // lock: one writer at a time (crawls, details, rebuild).
@@ -73,7 +76,7 @@ func lock(dir string) *os.File {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|directory|list|run [args]")
+	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|export|directory|list|run [args]")
 	os.Exit(2)
 }
 
@@ -103,6 +106,11 @@ func main() {
 	if cmd == "rebuild" {
 		defer lock(cfg.data).Close()
 		check(e.rebuild(*out))
+		db, err := index.Open(*out)
+		check(err)
+		defer db.Close()
+		e.db = db
+		check(e.export())
 		return
 	}
 	db, err := index.Open(cfg.db)
@@ -145,6 +153,9 @@ func main() {
 	case "similar":
 		defer lock(cfg.data).Close()
 		check(index.Refit(db, cfg.model, logger))
+	case "export":
+		defer lock(cfg.data).Close()
+		check(e.export())
 	case "add":
 		defer lock(cfg.data).Close()
 		lib, err := e.resolve(*key, strings.Join(pos, " "), *pick)
@@ -283,6 +294,7 @@ func (e *env) resolve(key, name string, pick int) (lib, error) {
 		if !v.OK {
 			return lib{}, fmt.Errorf("library %q not found on OverDrive: %s", key, v.Err)
 		}
+		e.a.PutLibraryInfo(key, v.Raw)
 		return lib{key, v.Name, v.Home, v.Consortium}, nil
 	}
 	if name == "" {
@@ -295,6 +307,7 @@ func (e *env) resolve(key, name string, pick int) (lib, error) {
 	var ok []lib
 	for _, c := range cands {
 		if v := overdrive.Verify(e.ctx, e.od, c.Key); v.OK {
+			e.a.PutLibraryInfo(c.Key, v.Raw)
 			ebooks := "?"
 			if v.Ebooks != nil {
 				ebooks = strconv.Itoa(*v.Ebooks)
@@ -375,6 +388,7 @@ func (e *env) run() {
 	}
 	job("seed", func() error { return e.seed(list, false) }) // already-indexed keys are skipped
 	job("details", func() error { return index.Details(e.ctx, e.db, e.a, e.od, false, logger) })
+	job("export", e.export)
 	at := getenv("RUN_AT", "03:30")
 	for {
 		next := nextRun(time.Now(), at)
@@ -391,6 +405,7 @@ func (e *env) run() {
 		}
 		job("availability", func() error { return e.each("availability", nil, true) })
 		job("details", func() error { return index.Details(e.ctx, e.db, e.a, e.od, false, logger) })
+		job("export", e.export)
 	}
 }
 

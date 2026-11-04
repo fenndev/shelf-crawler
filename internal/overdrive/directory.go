@@ -119,6 +119,7 @@ type Verified struct {
 	Consortium bool
 	Home       string
 	Err        string
+	Raw        []byte // the raw /libraries/<key> record (archived: it says which consortium the library belongs to)
 }
 
 // Verify checks a key against the live API and counts its ebooks.
@@ -137,7 +138,7 @@ func Verify(ctx context.Context, c *Client, key string) Verified {
 		} `json:"links"`
 	}
 	json.Unmarshal(body, &lib)
-	v := Verified{OK: true, Key: key, Name: lib.Name, Consortium: lib.IsConsortium, Home: lib.Links.LibraryHome.Href}
+	v := Verified{OK: true, Key: key, Name: lib.Name, Consortium: lib.IsConsortium, Home: lib.Links.LibraryHome.Href, Raw: body}
 	if body, err := c.Get(ctx, "/libraries/"+url.PathEscape(key)+"/media", url.Values{"perPage": {"1"}}, 2); err == nil {
 		var m struct {
 			Facets struct {
@@ -159,4 +160,18 @@ func Verify(ctx context.Context, c *Client, key string) Verified {
 		v.Ebooks = &n
 	}
 	return v
+}
+
+// LibraryRecord fetches the raw /libraries/<key> record (one request).
+func LibraryRecord(ctx context.Context, c *Client, key string) ([]byte, error) {
+	return c.Get(ctx, "/libraries/"+url.PathEscape(key), nil, 2)
+}
+
+// LibraryAccounts is the part of a /libraries/<key> record that places it in a consortium: libraries sharing a websiteId
+// share a collection; account -1 is the shared (consortium) collection, a positive account is a member's Advantage collection.
+type LibraryAccounts struct {
+	WebsiteID    any    `json:"websiteId"`
+	IsConsortium bool   `json:"isConsortium"`
+	Accounts     []int  `json:"accounts"`
+	Name         string `json:"name"`
 }

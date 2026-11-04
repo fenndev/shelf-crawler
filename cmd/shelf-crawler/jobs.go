@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/fenndev/shelf-crawler/internal/archive"
+	"github.com/fenndev/shelf-crawler/internal/export"
 	"github.com/fenndev/shelf-crawler/internal/index"
 	"github.com/fenndev/shelf-crawler/internal/overdrive"
 )
@@ -60,6 +62,7 @@ func (e *env) crawl(lid int, kind string, days int, replace bool) error {
 	}
 	l := libs[0]
 	e.a.PutLibrary(l.Key, l.Name, l.Home, l.Consortium)
+	e.libraryInfo(l.Key)
 	started := archive.Now()
 	e.db.Exec("UPDATE library SET status='crawling' WHERE id=?", lid)
 	before := e.od.Requests
@@ -427,4 +430,39 @@ func sortStable[T any](s []T, less func(a, b T) bool) {
 			s[j], s[j-1] = s[j-1], s[j]
 		}
 	}
+}
+
+// libraryInfo archives a library's /libraries/<key> record once, ever (it places the library in its consortium).
+func (e *env) libraryInfo(key string) {
+	var n int
+	e.a.DB.QueryRow("SELECT count(*) FROM library_info WHERE key=?", key).Scan(&n)
+	if n > 0 {
+		return
+	}
+	if body, err := overdrive.LibraryRecord(e.ctx, e.od, key); err == nil {
+		e.a.PutLibraryInfo(key, body)
+	}
+}
+
+// export publishes the v2 index from the working index and the archive (no network).
+func (e *env) export() error {
+	states, kinds := map[string]string{}, map[string]string{}
+	for _, l := range washington {
+		states[l[0]], kinds[l[0]] = "WA", "public"
+	}
+	_, err := export.Build(export.Options{Src: e.db, Archive: e.a, Out: e.cfg.index, States: states, Kinds: kinds,
+		Generator: generator(), Log: logger})
+	return err
+}
+
+func generator() string {
+	v := "dev"
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" && len(s.Value) >= 12 {
+				v = s.Value[:12]
+			}
+		}
+	}
+	return "shelf-crawler " + v
 }
