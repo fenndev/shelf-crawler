@@ -715,7 +715,7 @@ func (a *api) worker(ctx context.Context) {
 		f := lockWait(a.e.cfg.data)
 		err := a.runJob(j)
 		if err == nil {
-			err = a.e.export()
+			err = a.e.publish()
 		}
 		f.Close()
 		set(func() {

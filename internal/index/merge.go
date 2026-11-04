@@ -359,6 +359,9 @@ func (m *Merger) Merge(recs []LibRec, replaceLib int) (res Result, err error) {
 	if err := SetVersion(m.tx); err != nil {
 		panic(err)
 	}
+	if err := MarkChanged(m.tx); err != nil {
+		panic(err)
+	}
 	if err := m.tx.Commit(); err != nil {
 		return res, err
 	}

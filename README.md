@@ -5,8 +5,9 @@ index the [Shelf](https://github.com/fenndev/shelf) web app reads. One static Go
 
 ```
 data/archive.db     everything fetched, kept forever (raw OverDrive metadata and listings, availability history, Open Library answers)
-data/books.db       the working index: crawls merge into it incrementally (v1 schema; the web app reads it until it moves to v2)
-data/index/books.db the published v2 index (docs/contract.md): a symlink to the newest data/index/books-<time>.db
+data/books.db       the working index: crawls merge into it incrementally (internal; the web app does not read it)
+data/index/books.db the published index the web app reads (docs/contract.md): a symlink to the newest data/index/books-<time>.db
+data/covers/        resized covers served by the API (disposable cache, COVER_CACHE_MB)
 data/similar_model.gob, data/directory.json, data/crawl.lock
 ```
 
@@ -28,22 +29,56 @@ shelf-crawler export                     # publish the v2 index from books.db + 
 shelf-crawler consortia [--apply]        # consortium members vs their shared collection (one request each); --apply crawls
                                          # members with titles of their own and stops crawling members without
 shelf-crawler remove tacoma | list | directory
-shelf-crawler run                        # daemon: seed if empty, then every day at RUN_AT: update (refresh on the 1st), availability, details, export
+shelf-crawler registry FILE              # import the national library list (registry/us-ebook-libraries.json.gz ships with the image)
+shelf-crawler serve                      # the HTTP API only (docs/contract.md section 11)
+shelf-crawler run                        # daemon: the HTTP API, seed SEED_KEYS, then the daily schedule (below)
 ```
 
 Environment: `SHELF_DATA` (default `./data`), `EBOOKS_DB`, `SHELF_INDEX` (default `$SHELF_DATA/index/books.db`), `SHELF_ARCHIVE`, `CRAWL_RPS` (requests per second, default 2),
 `SEED_KEYS` (for `run`: comma-separated OverDrive keys, or `all` for the Washington list; default `tacoma,everett,anytime`),
 `MEMBER_CHECK_DAYS` (how often `run` re-checks consortium members, default 7),
+`CRAWL_STATES` (also index every library of these states from the registry: `WA,OR`, `all`, or empty for none; default empty),
+`CRAWL_KINDS` (default `public,consortium`; add `academic,school,special`), `DAILY_REQUESTS` (upstream request budget per day,
+default 100000, 0 = none), `REFRESH_DAYS` (rolling full re-crawls, default 30), `SERVE_ADDR` (API, default `:8080`),
+`CRAWLER_TOKEN` (enables the admin endpoints), `COVER_CACHE_MB` (default 2048), `REGISTRY_FILE`,
 `RUN_AT` (daily time, default `03:30`, container local time; set `TZ`). One job runs at a time (`data/crawl.lock`).
+
+## The daily schedule (`run`)
+
+Every request to OverDrive, its image CDN and Open Library goes through one client: a fixed gap per host (`CRAWL_RPS`),
+retries with backoff, a daily budget, and an hourly request log in the archive (`request_log`: day, hour, host, endpoint,
+status, count, bytes, time). Each day, at start-up and then at `RUN_AT`, the budget is spent in this order, each step
+stopping at its share:
+
+| step | share of the day's budget |
+|---|---|
+| titles added since the last crawl, at every indexed library (a few requests each) | 40% |
+| libraries in `CRAWL_STATES` not indexed yet (a full crawl each) | 60% |
+| availability, the stalest libraries first | 80% |
+| rolling full re-crawls (withdrawn titles), libraries not fully crawled for `REFRESH_DAYS` | 90% |
+| page counts from Open Library, consortium member checks (weekly), publish | |
+
+The last 10% is kept for visitors' live lookups through the API. Shares are checked between jobs, so a long crawl can run
+on to the 90% cap; when the budget stops it, its pages stay in the archive's page cache and the next day's run resumes where
+it stopped instead of asking again. Publishing is a full export when books changed and an in-place availability refresh
+otherwise.
+
+## HTTP API (`serve`, also part of `run`)
+
+`GET /v1/status` (index, budget, coverage, crawls, jobs), `GET /v1/availability?lib=<slug>&titles=<reserve ids>` (live,
+cached 5 minutes, written back to the archive), `GET /v1/covers/<work id>-s.jpg|-l.jpg` (OverDrive's CDN, then Open
+Library, resized once and cached), and with `Authorization: Bearer $CRAWLER_TOKEN`: `POST /v1/libraries {"key": …}`,
+`POST /v1/libraries/<slug>/refresh|update`, `DELETE /v1/libraries/<slug>`, `GET /v1/jobs`. Details in docs/contract.md.
 
 ## Docker
 
 ```bash
 docker build -t shelf-crawler .
-docker run -d -v shelf-data:/data -e SEED_KEYS=tacoma,everett shelf-crawler          # runs `run`
+docker run -d -v shelf-data:/data -p 8080:8080 -e SEED_KEYS=tacoma,everett shelf-crawler   # runs `run` (API on :8080)
 docker run --rm -v shelf-data:/data shelf-crawler availability --all                # one-off job
 ```
-The web app mounts the same volume (it reads `books.db`, writes `covers/`). See the Shelf README for a Compose file with both.
+The web app mounts the same volume and reads `index/books.db`; it talks to the API for covers and live availability.
+Shelf's `deploy/docker-compose.yml` runs both.
 
 ## How it works
 
@@ -86,6 +121,9 @@ identical same-series and same-author shares). Shelf's smoke tests pass on the G
 
 ## Limits
 
-* The working index still holds at most 52 libraries (`library.id` is a bit in `book.lib_mask`). The v2 index has no such
-  limit; lifting it from the working index is part of moving the web app to v2 (docs/next-steps.md).
-* The thunder API is public but undocumented. Keep `CRAWL_RPS` low.
+* The thunder API is public but undocumented, and it can change without notice. Keep `CRAWL_RPS` low, watch `/v1/status`
+  and the request log, and talk to OverDrive before setting `CRAWL_STATES=all` (docs/next-steps.md).
+* Member libraries of a consortium are listed by OverDrive without keys of their own, so their own (Advantage) titles are
+  only seen for member keys someone adds; see `consortia`.
+* The export keeps the whole working index in memory while it builds: about 2 GB at 100k works; plan memory accordingly at
+  national scale (it runs only when books changed; availability is refreshed in place).

@@ -200,3 +200,31 @@ func TestBuild(t *testing.T) {
 		}
 	}
 }
+
+// A day with only availability changes refreshes the published index in place; a merge makes the next publish a full build.
+func TestUpdateAvailabilityInPlace(t *testing.T) {
+	db, a, out := fixture(t)
+	if _, err := db.Exec("INSERT OR REPLACE INTO meta(k,v) VALUES('merged_at','m1')"); err != nil {
+		t.Fatal(err)
+	}
+	v2 := build(t, db, a, out)
+	if NeedsBuild(db, out) {
+		t.Fatal("nothing changed: no full build needed")
+	}
+	before := one[string](t, v2, "SELECT v FROM meta WHERE k='version'")
+	db.Exec("UPDATE avail SET avail=0, owned=5, holds=9 WHERE rid='r-vamp'")
+	n, err := UpdateAvailability(db, out)
+	if err != nil || n == 0 {
+		t.Fatalf("updated %d (%v)", n, err)
+	}
+	if h := one[int](t, v2, "SELECT holds FROM holding h JOIN edition e ON e.id=h.edition_id WHERE e.rid='r-vamp'"); h != 9 {
+		t.Fatalf("holds %d, want 9", h)
+	}
+	if after := one[string](t, v2, "SELECT v FROM meta WHERE k='version'"); after == before {
+		t.Fatal("meta.version must change so readers drop their caches")
+	}
+	db.Exec("INSERT OR REPLACE INTO meta(k,v) VALUES('merged_at','m2')")
+	if !NeedsBuild(db, out) {
+		t.Fatal("a merge since the build needs a full build")
+	}
+}

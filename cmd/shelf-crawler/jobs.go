@@ -444,6 +444,19 @@ func (e *env) libraryInfo(key string) {
 	}
 }
 
+// publish keeps the v2 index current: a full export when books or details changed since it was built, else an in-place
+// refresh of availability (contract section 8).
+func (e *env) publish() error {
+	if export.NeedsBuild(e.db, e.cfg.index) {
+		return e.export()
+	}
+	n, err := export.UpdateAvailability(e.db, e.cfg.index)
+	if err == nil {
+		logger.Printf("publish: availability refreshed in place for %d holdings", n)
+	}
+	return err
+}
+
 // export publishes the v2 index from the working index and the archive (no network).
 func (e *env) export() error {
 	states, kinds := map[string]string{}, map[string]string{}

@@ -66,6 +66,15 @@ func hasColumn(db *sql.DB, table, col string) bool {
 
 func now() string { return time.Now().UTC().Format("2006-01-02T15:04:05Z") }
 
+// MarkChanged records that the set of books or their details changed (meta.merged_at): the next publish rebuilds the v2
+// index instead of only refreshing availability in place.
+func MarkChanged(q interface {
+	Exec(string, ...any) (sql.Result, error)
+}) error {
+	_, err := q.Exec("INSERT OR REPLACE INTO meta(k,v) VALUES('merged_at', ?)", time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
 // SetVersion bumps meta.version: the web app drops its caches when it changes.
 func SetVersion(q interface {
 	Exec(string, ...any) (sql.Result, error)

@@ -397,7 +397,7 @@ func Build(o Options) (st Stats, err error) {
 	meta := map[string]string{
 		"schema_version": shelfcrawler.SchemaVersion, "built_at": builtAt, "version": builtAt + "/1", "archive_hwm": o.Archive.HighWater(),
 		"generator": o.Generator, "similar_k": fmt.Sprint(o.SimilarK), "n_works": fmt.Sprint(len(works)), "n_libraries": fmt.Sprint(indexed),
-		"similar_at": builtAt,
+		"similar_at": builtAt, "source_merged_at": s.meta["merged_at"],
 	}
 	if v := s.meta["directory_updated"]; v != "" {
 		meta["directory_at"] = strings.Replace(v, " ", "T", 1) + "Z"

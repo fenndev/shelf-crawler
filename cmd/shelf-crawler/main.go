@@ -18,12 +18,13 @@
 //	                                              members with titles of their own and stops crawling the rest
 //	shelf-crawler list
 //	shelf-crawler serve                           the HTTP API only (docs/contract.md section 11); `run` also serves it
-//	shelf-crawler run                             seed if empty, then the daily schedule (update + availability + details; full refresh on the 1st)
+//	shelf-crawler run                             seed if empty, then the daily schedule (scheduler.go) and the HTTP API
 //
 // Environment: SHELF_DATA (data directory, default ./data), EBOOKS_DB (working index, v1), SHELF_INDEX (published v2 index,
 // default $SHELF_DATA/index/books.db), SHELF_ARCHIVE, CRAWL_RPS (default 2),
 // SEED_KEYS (for run; comma-separated keys or "all"; default tacoma,everett,anytime), RUN_AT (daily time, default 03:30),
-// MEMBER_CHECK_DAYS (how often run re-checks consortium members, default 7), DAILY_REQUESTS (upstream request budget per
+// MEMBER_CHECK_DAYS (how often run re-checks consortium members, default 7), CRAWL_STATES ("" = only SEED_KEYS and what an
+// admin adds; "WA,OR"; "all"), CRAWL_KINDS (default public,consortium), REFRESH_DAYS (rolling full re-crawls, default 30), DAILY_REQUESTS (upstream request budget per
 // day, default 100000; 0 = none), SERVE_ADDR (HTTP API for run/serve, default :8080), CRAWLER_TOKEN (enables admin endpoints).
 package main
 
@@ -341,6 +342,9 @@ func (e *env) resolve(key, name string, pick int) (lib, error) {
 	if key != "" {
 		v := overdrive.Verify(e.ctx, e.od, key)
 		if !v.OK {
+			if strings.Contains(v.Err, overdrive.ErrBudget.Error()) {
+				return lib{}, fmt.Errorf("library %q not checked: %w", key, overdrive.ErrBudget)
+			}
 			return lib{}, fmt.Errorf("library %q not found on OverDrive: %s", key, v.Err)
 		}
 		e.a.PutLibraryInfo(key, v.Raw)
@@ -392,6 +396,10 @@ func (e *env) add(l lib) error {
 func (e *env) seed(list [][2]string, dry bool) error {
 	var failed []string
 	for _, kn := range list {
+		var id int
+		if e.db.QueryRow("SELECT id FROM library WHERE key=?", kn[0]).Scan(&id) == nil {
+			continue // already indexed: nothing to ask
+		}
 		logger.Printf("== %s", kn[1])
 		l, err := e.resolve(kn[0], "", 1)
 		if err != nil {
@@ -419,8 +427,8 @@ func (e *env) seed(list [][2]string, dry bool) error {
 
 // ------------------------------------------------------------------ daemon
 
-// run: seed the index when it is empty (SEED_KEYS), then every day at RUN_AT: titles added since the last crawl (a full
-// re-crawl on the 1st of the month instead), availability, details.
+// run: seed the index when it is empty (SEED_KEYS), then every day at RUN_AT the schedule in scheduler.go (new titles, new
+// libraries in CRAWL_STATES, availability, rolling full re-crawls, details, consortium checks, export), within the budget.
 func (e *env) run() {
 	keys := strings.Split(getenv("SEED_KEYS", "tacoma,everett,anytime"), ",")
 	var list [][2]string
@@ -444,11 +452,7 @@ func (e *env) run() {
 	}
 	e.defaultRegistry()
 	job("seed", func() error { return e.seed(list, false) }) // already-indexed keys are skipped
-	if e.memberCheckDue() {
-		job("consortia", func() error { return e.consortia(true) })
-	}
-	job("details", func() error { return index.Details(e.ctx, e.db, e.a, e.od, false, logger) })
-	job("export", e.export)
+	e.daily(job)                                             // then today's schedule right away (it stays within the budget)
 	at := getenv("RUN_AT", "03:30")
 	for {
 		next := nextRun(time.Now(), at)
@@ -458,17 +462,7 @@ func (e *env) run() {
 		case <-e.ctx.Done():
 			return
 		}
-		if time.Now().Day() == 1 {
-			job("refresh", func() error { return e.each("refresh", nil, true) })
-		} else {
-			job("update", func() error { return e.each("update", nil, true) })
-		}
-		job("availability", func() error { return e.each("availability", nil, true) })
-		job("details", func() error { return index.Details(e.ctx, e.db, e.a, e.od, false, logger) })
-		if e.memberCheckDue() {
-			job("consortia", func() error { return e.consortia(true) })
-		}
-		job("export", e.export)
+		e.daily(job)
 	}
 }
 
