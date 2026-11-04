@@ -1,11 +1,11 @@
 ---
 id: 005
 title: Unit tests for the web app's library logic (cookie, consortia, library search)
-status: open
+status: claimed
 repo: shelf
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/005-web-unit-tests
 pr:
