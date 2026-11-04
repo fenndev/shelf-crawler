@@ -1,11 +1,11 @@
 ---
 id: 009
 title: Survey every US collection's ebook count (next-steps step 6)
-status: open
+status: claimed
 repo: shelf-crawler
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-d9deff21-9tgu9m
 branch: codex/009-survey
 pr:
