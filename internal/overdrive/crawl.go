@@ -120,7 +120,7 @@ func (cr *Crawler) pages(ctx context.Context, params url.Values, first *page) er
 		if n > 1 || p == nil {
 			var err error
 			if p, err = cr.get(ctx, with(params, "page", strconv.Itoa(n))); err != nil {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || errors.Is(err, ErrBudget) {
 					return err
 				}
 				cr.failed++ // one bad page: skip it, the coverage check decides later
