@@ -2,11 +2,13 @@ package export
 
 import (
 	"database/sql"
+	"encoding/json"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	shelfcrawler "github.com/fenndev/shelf-crawler"
 	"github.com/fenndev/shelf-crawler/internal/archive"
@@ -264,4 +266,82 @@ func TestInPlaceRefusesOtherMajor(t *testing.T) {
 		t.Fatal("another major needs a full build")
 	}
 	_ = v2
+}
+
+// Ratings come from the archived Open Library answers: per work, the answer with the most ratings among its ISBNs.
+func TestRatingsFromOpenLibrary(t *testing.T) {
+	db, a, out := fixture(t)
+	db.Exec("INSERT INTO isbn(isbn, book_id) VALUES('9780000000010', 10), ('9780000000011', 11)") // two Frankenstein editions
+	a.PutOL(map[string]json.RawMessage{
+		"9780000000010": json.RawMessage(`{"key":"/works/OL1W","ratings_average":3.987,"ratings_count":12,"want_to_read_count":40}`),
+		"9780000000011": json.RawMessage(`{"key":"/works/OL2W","ratings_average":4.5,"ratings_count":2}`),
+	}, []string{"9780000000010", "9780000000011"})
+	v2 := build(t, db, a, out)
+	var key string
+	var avg float64
+	var n, want int
+	if err := v2.QueryRow("SELECT ol_key, rating, rating_n, want_to_read FROM work WHERE id=10").Scan(&key, &avg, &n, &want); err != nil {
+		t.Fatal(err)
+	}
+	if key != "/works/OL1W" || avg != 3.99 || n != 12 || want != 40 {
+		t.Fatalf("got %s %.2f %d %d", key, avg, n, want)
+	}
+	if one[int](t, v2, "SELECT count(*) FROM work WHERE id=12 AND rating IS NULL AND ol_key IS NULL") != 1 {
+		t.Fatal("a work Open Library knows nothing about keeps NULL ratings")
+	}
+}
+
+func TestBuildCoverPresence(t *testing.T) {
+	db, a, out := fixture(t)
+	dir := t.TempDir()
+	for _, name := range []string{"10-s.jpg", "10.none", "12.none", "13.none"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := time.Now().Add(-15 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "13.none"), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(Options{Src: db, Archive: a, Out: out, CoverDir: dir, Log: log.New(io.Discard, "", 0)}); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := sql.Open("sqlite", "file:"+out+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v2.Close()
+	for id, want := range map[int]sql.NullInt64{10: {Int64: 1, Valid: true}, 12: {Int64: 0, Valid: true}, 13: {}, 14: {}} {
+		got := one[sql.NullInt64](t, v2, "SELECT has_cover FROM work WHERE id=?", id)
+		if got != want {
+			t.Errorf("work %d has_cover=%v, want %v", id, got, want)
+		}
+	}
+}
+
+func TestLibrarySlugsAreStable(t *testing.T) {
+	db, a, out := fixture(t)
+	v2 := build(t, db, a, out)
+	if s := one[string](t, v2, "SELECT slug FROM library WHERE key='anytime#43377'"); s != "anytime-bellingham-public-library" {
+		t.Fatalf("first slug %q", s)
+	}
+	v2.Close()
+	// the member is renamed, and another member now has its old name: the renamed one keeps its slug, the newcomer gets another
+	a.PutBranches("anytime", []byte(`{"items":[{"branchId":43377,"branchName":"Bellingham Public Library (Main)"},
+		{"branchId":50000,"branchName":"Bellingham Public Library"}]}`))
+	out2 := filepath.Join(filepath.Dir(out), "books2.db")
+	v2 = build(t, db, a, out2)
+	if s := one[string](t, v2, "SELECT slug FROM library WHERE key='anytime#43377'"); s != "anytime-bellingham-public-library" {
+		t.Errorf("renamed member's slug moved to %q", s)
+	}
+	if s := one[string](t, v2, "SELECT slug FROM library WHERE key='anytime#50000'"); s == "anytime-bellingham-public-library" {
+		t.Errorf("a recorded slug was given to another library")
+	}
+	// registry-only members are filed by consortium and name (their key carries the registry row number)
+	if k := slugKey(&lib{key: "anytime#r12", norm: "ferndale public library"}); k != "anytime#name:ferndale public library" {
+		t.Errorf("slugKey %q", k)
+	}
+	if k := slugKey(&lib{key: "anytime#h4509", norm: "kelso"}); k != "anytime#h4509" {
+		t.Errorf("slugKey %q", k)
+	}
 }

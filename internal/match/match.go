@@ -400,6 +400,27 @@ func sameSet(x, y map[float64]bool) bool {
 
 func flat(t string) string { return strings.Join(words(stripBrackets(Fold(t))), " ") }
 
+// blurb: words that make a subtitle describe an edition rather than name a book.
+var blurb = set(strings.Fields(`edition editions illustrated illustrations annotated edited editor introduction notes translated
+translation version unabridged abridged complete original revised anniversary deluxe collectors classic classics penguin
+enriched html manuscript with by`))
+
+// distinctSubtitles: both subtitles name something (not an edition blurb) and have no word in common.
+func distinctSubtitles(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	for _, s := range []string{a, b} {
+		for _, w := range words(stripBrackets(Fold(s))) {
+			if blurb[w] {
+				return false
+			}
+		}
+	}
+	x, y := tokset(stripBrackets(Fold(a))), tokset(stripBrackets(Fold(b)))
+	return len(x) > 0 && len(y) > 0 && common(x, y) == 0
+}
+
 // SameWork: one work unless different series positions, different volume numbers, or different (non-boilerplate) subtitles.
 func SameWork(a, b Rec) bool {
 	if TitleKey(a.Title) != TitleKey(b.Title) {
@@ -422,7 +443,11 @@ func SameWork(a, b Rec) bool {
 		}
 	}
 	if flat(a.Title) == flat(b.Title) {
-		return true
+		// The very same title: one work, unless both carry a real subtitle and the two share no word ("Libby Loves
+		// Science: Mix and Measure" / "…: States of Matter", "The Hallowed Isle: The Book of the Sword" / "…of the Spear").
+		// A subtitle that reads as an edition blurb ("A Penguin Enriched eBook Classic", "HTML Edition") never splits.
+		// This is the one rule where the crawler deliberately differs from the web app's util.js (see match_test.go).
+		return !distinctSubtitles(a.Subtitle, b.Subtitle)
 	}
 	if disjoint(tailTokens(a.Title), tailTokens(b.Title)) {
 		return false

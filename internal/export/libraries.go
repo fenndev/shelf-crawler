@@ -50,11 +50,25 @@ func Slug(key string) string {
 // libraries: every indexed library (v1 order, keeping its slug) then every directory entry (key order), with consortium
 // parents found from the archived /libraries/<key> records: keys sharing a websiteId share a collection; the key whose
 // accounts are exactly [-1] is the consortium itself, keys flagged as consortium with an Advantage account are its members.
-func libraries(s *src, info, branches map[string]json.RawMessage, reg []registry.Entry, states, kinds map[string]string) ([]*lib, map[int]*lib) {
+// slugKey: what a library's recorded slug is filed under. Its key, except for consortium members found only in the registry,
+// whose key carries the registry row number (not stable across registry versions): those are filed by consortium and name.
+func slugKey(x *lib) string {
+	if i := strings.Index(x.key, "#r"); i > 0 {
+		return x.key[:i] + "#name:" + x.norm
+	}
+	return x.key
+}
+
+// libraries ... saved: slugs recorded by earlier builds (slugKey -> slug); a library keeps its recorded slug, and no other
+// library is given one that was recorded, even after its library left the list.
+func libraries(s *src, info, branches map[string]json.RawMessage, reg []registry.Entry, states, kinds, saved map[string]string) ([]*lib, map[int]*lib) {
 	var out []*lib
 	byKey := map[string]*lib{}
 	byV1 := map[int]*lib{}
 	used := map[string]bool{}
+	for _, sl := range saved {
+		used[sl] = true
+	}
 	for _, l := range s.libs {
 		x := &lib{v1: l.id, slug: l.slug, key: l.key, name: l.name, norm: text.NormKey(l.name), site: l.site, home: l.home,
 			crawledAt: l.crawledAt, availAt: l.availAt}
@@ -190,6 +204,9 @@ func libraries(s *src, info, branches map[string]json.RawMessage, reg []registry
 	})
 	for i, x := range out {
 		x.id = i + 1
+		if sl, ok := saved[slugKey(x)]; ok && x.slug == "" {
+			x.slug = sl
+		}
 		if x.slug == "" {
 			base := Slug(x.key)
 			if x.branchSlug != "" {
