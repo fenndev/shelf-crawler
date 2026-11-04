@@ -22,3 +22,8 @@ cmd/shelf-crawler (CLI, jobs, scheduler, Washington list) · internal/overdrive 
 internal/archive (archive.db) · internal/index (working index: schema, merge, derive, details, similar, directory search) ·
 internal/export (v2 index: works, ids, holdings, consortia, similar lists, publish) · internal/match (same-work rules, golden
 tests from the web app's util.js) · internal/text. Root: schema.sql + contract_test.go (the v2 contract).
+
+## Delegated tasks (Codex and other agents)
+Small, well-specified tasks are queued in `handoff/tasks/` (both repositories share this queue). Before starting one, read
+`handoff/PROTOCOL.md`: claim the task, work on its own branch, stay inside its *Touch* list, run its *Acceptance* commands,
+and write a report in `handoff/results/`. If something needs a decision, report `blocked` instead of guessing.
