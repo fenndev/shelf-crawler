@@ -12,13 +12,17 @@ github.com/fenndev/shelf (SvelteKit); this repository is the crawler and databas
 6. Keep a permanent local trove of everything fetched; request as little live data as possible.
 
 ## Where things stand
-* The Go port of the old Python pipeline is done and verified: an offline rebuild is row-for-row identical to the Python output,
-  similar-book quality is unchanged, and Shelf's smoke tests pass (76) on the Go-built index.
-* It covers 15 Washington libraries (`cmd/shelf-crawler/libraries.go`), with a permanent `archive.db`, daily `update` +
-  `availability`, a monthly `refresh`, and an offline `rebuild`.
-* Main blocker for goal 1: `book.lib_mask` is a bitmask, so an index holds **at most 52 libraries**.
-* The website still does too much server-side. It re-checks "same work / same author" at query time (`src/lib/server/util.js`,
-  `search.js`, `browse.js`), fetches covers and live availability from OverDrive itself, and runs schema migrations.
+* The crawler publishes schema 2.1: stable works, editions and holdings, consortium members from `/branches`, and a
+  national registry of 4,697 libraries. Both the working and published indexes have no 52-library limit.
+* Shelf reads the published index read-only, with no query-time edition dedupe, schema migrations or upstream calls.
+  Visitors choose their own libraries in the `shelf_libs` cookie; consortium members inherit their shared collection.
+  The v2 smoke run reported 94 checks passing (`78050a0` in Shelf).
+* The HTTP API serves cached live availability, covers, status and authenticated admin jobs. Every upstream request goes
+  through the shared client: daily budget, hourly `request_log`, and a page cache that lets interrupted crawls resume.
+* `run` serves the API and schedules daily updates, new libraries, availability and rolling full re-crawls within the
+  budget. It publishes a full export when books changed, otherwise updates availability in place.
+* National expansion is configured with `CRAWL_STATES`; it has not been run. Borrowing still needs OverDrive approval;
+  ratings and the remaining national-scale measurements are future work.
 
 ## Keep as-is (hard-won behaviour; don't rewrite)
 * `internal/text`: normalisation pinned by golden tests. Book identity in existing data depends on it.
@@ -26,35 +30,34 @@ github.com/fenndev/shelf (SvelteKit); this repository is the crawler and databas
 * `internal/archive`: the format of data already collected. Changing it means re-fetching, which is exactly what goal 6 forbids.
 
 ## Steps, in order
-1. **Contract first.** ✅ Done: [`docs/contract.md`](contract.md) and [`schema.sql`](../schema.sql) (v2.0), checked by
-   `contract_test.go`. Decisions still open for the owner are in contract.md §12. Original brief: write the v2 index schema and the crawler HTTP API in this repo (`docs/contract.md` plus `schema.sql`),
+1. **Contract first.** ✅ Done: [`docs/contract.md`](contract.md) and [`schema.sql`](../schema.sql)
+   (now v2.1; `7654366`, `694a3ca`), checked by `contract_test.go`. Decisions still open for the owner are in contract.md §12. Original brief: write the v2 index schema and the crawler HTTP API in this repo (`docs/contract.md` plus `schema.sql`),
    before changing either codebase. Include:
    - `work` with a stable work id, `edition`, `holding(lib_id, work_id, owned, avail, holds, wait, always)`, `library` with
      consortium parent and state;
    - a precomputed `similar(work_id, neighbour_id, rank)` table;
    - `meta.schema_version`.
    The web app opens the index read-only and refuses a major version it doesn't know.
-2. **Crawler writes v2.** ✅ Done: `shelf-crawler export` (also run by `rebuild` and daily by `run`) publishes
+2. **Crawler writes v2.** ✅ Done (`6ffc9a7`, `30c031f`, `694a3ca`, `4c0183d`): `shelf-crawler export`
+   (also run by `rebuild` and daily by `run`) publishes
    `data/index/books.db` from the working index and the archive, offline. Same-work rules ported to `internal/match`
    (golden tests from the web app's util.js); stable work ids seeded from v1 ids and kept in the archive; holdings;
    consortia from archived `/libraries/<key>` records; similar lists matching the web app's 95% at top 10. See contract.md
    §12 for the matching mistakes inherited from the web app, and the Step 2 notes below. Original brief: build it from the
    archive (`rebuild` must produce it offline). Work matching happens only here. Model consortia: members inherit the
    parent's collection plus their own Advantage titles.
-3. **Website reads v2.** Library filters become holdings queries. Delete the website's query-time dedupe, its schema
-   migrations and its upstream fetching. Keep the UI, and keep `npm run smoke` green throughout.
-4. **Crawler API** (a small HTTP server, `shelf-crawler serve`):
-   - `GET /v1/availability?lib=&titles=`, live from OverDrive, cached about 5 minutes, written back to the archive so one
-     visitor's lookup serves everyone;
-   - `GET /v1/status` (crawls, request budget, coverage);
-   - covers, so the website makes no upstream calls at all.
-5. **Request budget and scheduler.**
-   - A global requests-per-day cap, enforced by the existing `overdrive.Client`, with requests logged in the archive.
-   - Priority order: titles added since the last crawl, then metadata for new titles, then availability tiered by how
-     often visitors pick a library, then rolling full re-crawls.
-6. **Measure national scale** before crawling it. Classify Libby directory entries (public, school, consortium member, empty)
-   and count ebooks per collection. A sample of 60 entries found 28 with no ebooks of their own.
-7. **Scale out**: Washington, then a few states, then national, watching coverage and the request log.
+3. **Website reads v2.** ✅ Done: Shelf `78050a0` moves library filters to holdings, removes query-time dedupe,
+   migrations and upstream fetching, and keeps the UI. The visitor's library choice is a cookie; the v2 smoke run passes.
+4. **Crawler API.** ✅ Done: `05cd9d5` adds `serve` (also in `run`): cached live availability written back to the
+   archive, covers, status and authenticated admin jobs. Shelf uses it instead of making upstream requests.
+5. **Request budget and scheduler.** ✅ Done: `05cd9d5`, `05443ad` add the daily cap, hourly request log and resumable
+   page cache. Daily jobs prioritize updates, new libraries, stalest availability and rolling re-crawls; visitor-based
+   availability priority remains an open question below.
+6. **Measure national scale** before crawling it. The registry (`694a3ca`) answers most classification work: 1,312
+   OverDrive sites with their own collection (443 public, 196 consortia), and 2,138 members borrowing through consortia.
+   Ebook counts per collection and total distinct titles remain to be measured.
+7. **Scale out** by configuration: `CRAWL_STATES=WA`, then a few states, then `all`, after contacting OverDrive. Watch
+   `/v1/status`, coverage and the archive's `request_log` as the daily scheduler adds libraries within its budget.
 8. **Borrowing (goal 4)**, after OverDrive approval:
    - patron sign-in by card + PIN or QR code, through the OAuth password grant, against the Circulation API;
    - sessions and encrypted token storage in a separate small app database (not `books.db`);
@@ -93,7 +96,8 @@ github.com/fenndev/shelf (SvelteKit); this repository is the crawler and databas
 ## How to verify each step
 * `gofmt -w . && go vet ./... && go test ./...`
 * An offline `rebuild` on a copy of a real archive, run with the network deliberately broken.
-* Shelf's `npm run smoke` against the result, with browser checks enabled.
+* With the crawler API running (`shelf-crawler serve`) and Shelf pointing at the published index, run `npm run smoke`
+  from the Shelf repository, with browser checks enabled (`PLAYWRIGHT_MODULE=… CHROMIUM=…`).
 * For schema changes, compare old and new indexes table by table (counts and samples) and explain every difference.
 
 ## Open questions for the owner
