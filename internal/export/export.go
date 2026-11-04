@@ -195,6 +195,8 @@ func Build(o Options) (st Stats, err error) {
 	// authors: spellings of one person that ended up credited on the same work merge into one author
 	canon := mergeAuthors(s, workOf)
 
+	ratingOf := ratingsFor(o.Archive, s)
+
 	// ------------------------------------------------------------------ write
 	dir := filepath.Dir(o.Out)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -283,6 +285,7 @@ func Build(o Options) (st Stats, err error) {
 			}
 		}
 		desc := textOf(wk)
+		rt := ratingOf(wk)
 		var aid any
 		if b.authorID.Valid {
 			aid = canon[int(b.authorID.Int64)]
@@ -292,12 +295,13 @@ func Build(o Options) (st Stats, err error) {
 			twin = wk.twinOf
 		}
 		w.exec(`INSERT INTO work(id,edition_id,title,subtitle,author,author_id,series,series_id,series_pos,publisher,pub_date,lang,isbn,maturity,color,
-			has_cover,has_desc,pop,n_libs,n_editions,fmt_mask,family_id,twin_of,bundle,st,sa,pages,grade,lexile,interest)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			has_cover,has_desc,pop,n_libs,n_editions,fmt_mask,family_id,twin_of,bundle,st,sa,pages,grade,lexile,interest,
+			ol_key,rating,rating_n,want_to_read)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			wk.id, edID[b.rids[0]], b.title, nzs(b.subtitle, b.nullSub), nzs(b.author, b.nullAuthor), aid, nzs(b.series, b.nullSeries), b.seriesID,
 			b.seriesPos, nzs(b.publisher, b.nullPub), nzs(b.pubDate, b.nullDate), nzs(b.lang, b.nullLang), isbn, nzs(b.maturity, b.nullMature), b.color,
 			b2i(desc != nil), wk.pop, wk.nLibs, len(clustersRids(wk)), fmtOfWork[wk], wk.family, twin, b2i(wk.bundle), b.st, b.sa,
-			pages, grade, lexile, interest)
+			pages, grade, lexile, interest, rt.key, rt.avg, rt.n, rt.want)
 		if desc != nil {
 			w.exec("INSERT INTO work_text(work_id, description) VALUES(?,?)", wk.id, desc)
 			if d := inflate(desc); d != "" {
