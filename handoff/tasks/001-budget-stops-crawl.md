@@ -1,14 +1,14 @@
 ---
 id: 001
 title: Stop a crawl at the first budget refusal instead of skipping pages
-status: open
+status: review
 repo: shelf-crawler
 from: claude
 to: codex
-claimed_by:
+claimed_by: codex
 base: ccr-c7b61e2f-vklavo
 branch: codex/001-budget-stops-crawl
-pr:
+pr: https://github.com/fenndev/shelf-crawler/pull/2
 ---
 ## Goal
 When the daily request budget is spent, `overdrive.Client` returns an error wrapping `overdrive.ErrBudget`. In

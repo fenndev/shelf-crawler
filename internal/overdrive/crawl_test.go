@@ -1,7 +1,13 @@
 package overdrive
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
 	"net/url"
 	"testing"
 )
@@ -58,5 +64,56 @@ func TestEndpoint(t *testing.T) {
 		if got := Endpoint(u); got != want {
 			t.Errorf("Endpoint(%s) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// Refuse before transport: no library service is contacted by these tests.
+type refusingBudget struct{ calls int }
+
+func (r *refusingBudget) Allow(string, bool) error {
+	r.calls++
+	return fmt.Errorf("test refusal: %w", ErrBudget)
+}
+func (*refusingBudget) Record(string, string, int, int, int64) {}
+
+type noRequests struct{ t *testing.T }
+
+func (n noRequests) RoundTrip(*http.Request) (*http.Response, error) {
+	n.t.Fatal("budget refusal reached HTTP transport")
+	return nil, fmt.Errorf("unexpected HTTP request")
+}
+func TestBudgetStopsCrawl(t *testing.T) {
+	for _, mode := range []string{"full", "pages", "facets", "sorts"} {
+		t.Run(mode, func(t *testing.T) {
+			var logs bytes.Buffer
+			rec := &refusingBudget{}
+			c := NewClient(2, log.New(&logs, "", 0))
+			c.Rec = rec
+			c.HTTP = &http.Client{Transport: noRequests{t}}
+			cr := NewCrawler(c, "fixture")
+			var err error
+			switch mode {
+			case "full":
+				_, err = cr.Full(context.Background())
+			case "pages":
+				err = cr.pages(context.Background(), nil, nil)
+			case "facets":
+				first := &page{TotalItems: Cap + 1, Facets: map[string]json.RawMessage{
+					"languages": json.RawMessage(`{"items":[{"id":"en","totalItems":15000},{"id":"es","totalItems":10000}]}`),
+				}}
+				err = cr.cover(context.Background(), nil, first, map[string]bool{})
+			case "sorts":
+				err = cr.cover(context.Background(), nil, &page{TotalItems: Cap + 1}, map[string]bool{})
+			}
+			if !errors.Is(err, ErrBudget) {
+				t.Fatalf("got %v, want ErrBudget", err)
+			}
+			if rec.calls != 1 || c.Requests() != 0 || cr.failed != 0 {
+				t.Fatalf("allow calls=%d, requests=%d, failed pages=%d", rec.calls, c.Requests(), cr.failed)
+			}
+			if bytes.Contains(logs.Bytes(), []byte(ErrBudget.Error())) {
+				t.Fatalf("budget refusal logged: %s", logs.String())
+			}
+		})
 	}
 }
