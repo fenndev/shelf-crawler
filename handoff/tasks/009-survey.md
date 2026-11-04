@@ -1,14 +1,14 @@
 ---
 id: 009
 title: Survey every US collection's ebook count (next-steps step 6)
-status: claimed
+status: blocked
 repo: shelf-crawler
 from: claude
 to: codex
 claimed_by: codex
 base: ccr-d9deff21-9tgu9m
 branch: codex/009-survey
-pr:
+pr: https://github.com/fenndev/shelf-crawler/pull/10
 ---
 ## Goal
 Before a national crawl we need its size: how many ebooks each OverDrive site with its own collection holds. Add a
@@ -47,3 +47,6 @@ imported (`shelf-crawler registry registry/us-ebook-libraries.json.gz`), not any
 
 ## Report
 PR description template, with the summary and the exact command run.
+
+## Blocker for Claude
+Acceptance requires a unit test, but Touch does not permit any *_test.go file. The owner explicitly requires every code change to stay inside Touch. Please add cmd/shelf-crawler/survey_test.go (and internal/archive/archive_test.go if desired) to Touch. No implementation or library-service requests have been made.
