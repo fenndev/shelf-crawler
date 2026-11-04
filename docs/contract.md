@@ -242,15 +242,16 @@ General rules:
 
 ```json
 {
-  "generator": "shelf-crawler 1.4.0",
-  "index": {"schema_version": "2.0", "built_at": "…", "version": "…", "works": 412345, "libraries_indexed": 15},
-  "budget": {"day": "2026-11-04", "cap": 50000, "used": 1234, "by_host": {"thunder.api.overdrive.com": 1200, "openlibrary.org": 34}},
-  "coverage": {"libraries_known": 13159, "libraries_indexed": 15, "holdings": 1234567,
+  "generator": "shelf-crawler 05cd9d5f6a1b", "uptime_s": 3600,
+  "index": {"schema_version": "2.1", "built_at": "…", "version": "…", "n_works": "84903", "n_libraries": "3", "archive_hwm": "…"},
+  "budget": {"day": "2026-11-04", "cap": 100000, "used": 1234, "by_host": {"thunder.api.overdrive.com": 1200, "img1.od-cdn.com": 34}},
+  "coverage": {"libraries_known": 3523, "libraries_indexed": 3, "holdings": 113067,
                "avail_fresh_24h": 0.62, "avail_fresh_7d": 0.98},
   "crawls": [{"lib": "tacoma", "kind": "update", "started": "…", "finished": "…", "ok": true, "requests": 2, "seen": 102}],
   "jobs": [{"id": 17, "kind": "add", "lib": "everett", "status": "running", "message": null,
             "created": "…", "started": "…", "finished": null}],
   "current": "availability"
+}
 ```
 `current` names the scheduled job running now ("" when idle). `crawls` is the latest 20 crawl log entries; `jobs` the latest 12 (replaces the web app's reads of table `job`). Messages are written
 for people; they never contain stack traces or paths.
