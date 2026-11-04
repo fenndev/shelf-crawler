@@ -1,0 +1,4 @@
+/data/
+/shelf-crawler
+*.db
+*.db-*
