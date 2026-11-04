@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fenndev/shelf-crawler/internal/overdrive"
@@ -59,6 +60,13 @@ CREATE TABLE IF NOT EXISTS work_anchor(id INTEGER PRIMARY KEY, rid TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS work_rid(rid TEXT PRIMARY KEY, id INTEGER NOT NULL) WITHOUT ROWID;
 -- a consortium's member libraries (/libraries/<key>/branches: names and websites, no keys of their own), latest answer
 CREATE TABLE IF NOT EXISTS library_branches(key TEXT PRIMARY KEY, fetched TEXT NOT NULL, body BLOB) WITHOUT ROWID;
+-- every upstream request, counted per hour, host, endpoint and status (the budget and politeness are auditable)
+CREATE TABLE IF NOT EXISTS request_log(day TEXT NOT NULL, hour INTEGER NOT NULL, host TEXT NOT NULL, endpoint TEXT NOT NULL,
+  status INTEGER NOT NULL, n INTEGER NOT NULL, bytes INTEGER NOT NULL, ms INTEGER NOT NULL,
+  PRIMARY KEY(day, hour, host, endpoint, status)) WITHOUT ROWID;
+-- pages of crawls in progress, so an interrupted crawl resumes without asking again (cleared when the crawl completes)
+CREATE TABLE IF NOT EXISTS page_cache(scope TEXT NOT NULL, url TEXT NOT NULL, fetched TEXT NOT NULL, body BLOB NOT NULL,
+  PRIMARY KEY(scope, url)) WITHOUT ROWID;
 -- the national library registry (a JSON list with locations and types, imported by shelf-crawler registry FILE)
 CREATE TABLE IF NOT EXISTS registry(name TEXT PRIMARY KEY, imported TEXT NOT NULL, body BLOB NOT NULL) WITHOUT ROWID;
 -- consortium member checks: a member's ebook count against its consortium's (more = it has Advantage titles of its own)
@@ -398,6 +406,7 @@ func (a *Archive) LastCrawl(lib string, kinds ...string) string {
 
 // AvailRow: one title's copies / holds at one library. Wait nil = OverDrive gave no estimate.
 type AvailRow struct {
+	At                  string // when observed (filled by reads)
 	TID                 string
 	Owned, Avail, Holds *int // nil = OverDrive sent no number (kept as NULL)
 	Wait                *int
@@ -726,4 +735,177 @@ func (a *Archive) Registry() []byte {
 		return nil
 	}
 	return Unpack(b)
+}
+
+// ------------------------------------------------------------------ request budget and log
+
+// Budget implements overdrive.Recorder: a daily cap on upstream requests (0 = none), of which the last Reserve share is kept
+// for interactive requests (a visitor waiting on live availability or a cover), and an hourly request log.
+type Budget struct {
+	a       *Archive
+	Cap     int
+	Reserve float64
+	mu      sync.Mutex
+	day     string
+	used    int
+}
+
+// NewBudget loads today's count from the log.
+func (a *Archive) NewBudget(cap int, reserve float64) *Budget {
+	b := &Budget{a: a, Cap: cap, Reserve: reserve}
+	b.roll()
+	return b
+}
+
+func today() string { return time.Now().UTC().Format("2006-01-02") }
+
+func (b *Budget) roll() {
+	if d := today(); d != b.day {
+		b.day, b.used = d, 0
+		b.a.DB.QueryRow("SELECT coalesce(sum(n),0) FROM request_log WHERE day=?", d).Scan(&b.used)
+	}
+}
+
+// Allow refuses once the day's budget is spent (background work stops at Cap*(1-Reserve)).
+func (b *Budget) Allow(host string, interactive bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.roll()
+	if b.Cap <= 0 {
+		return nil
+	}
+	limit := b.Cap
+	if !interactive {
+		limit = int(float64(b.Cap) * (1 - b.Reserve))
+	}
+	if b.used >= limit {
+		return fmt.Errorf("%w (%d of %d today)", overdrive.ErrBudget, b.used, b.Cap)
+	}
+	return nil
+}
+
+// Record counts one request.
+func (b *Budget) Record(host, endpoint string, status, bytes int, ms int64) {
+	b.mu.Lock()
+	b.roll()
+	b.used++
+	day := b.day
+	b.mu.Unlock()
+	b.a.DB.Exec(`INSERT INTO request_log VALUES(?,?,?,?,?,1,?,?) ON CONFLICT(day,hour,host,endpoint,status)
+		DO UPDATE SET n=n+1, bytes=bytes+excluded.bytes, ms=ms+excluded.ms`, day, time.Now().UTC().Hour(), host, endpoint, status, bytes, ms)
+}
+
+// Used: requests made today.
+func (b *Budget) Used() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.roll()
+	return b.used
+}
+
+// UsageByHost: today's requests per host.
+func (a *Archive) UsageByHost(day string) map[string]int {
+	out := map[string]int{}
+	rows, err := a.DB.Query("SELECT host, sum(n) FROM request_log WHERE day=? GROUP BY host", day)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var h string
+		var n int
+		rows.Scan(&h, &n)
+		out[h] = n
+	}
+	return out
+}
+
+// ------------------------------------------------------------------ page cache for crawls in progress
+
+// PageCache implements overdrive.PageCache for one crawl (scope = library key + kind). Pages older than MaxAge are ignored:
+// a crawl resumed days later starts over rather than mixing old and new pages.
+type PageCache struct {
+	a      *Archive
+	Scope  string
+	MaxAge time.Duration
+}
+
+func (a *Archive) PageCache(scope string) *PageCache {
+	return &PageCache{a: a, Scope: scope, MaxAge: 72 * time.Hour}
+}
+
+func (p *PageCache) Get(u string) ([]byte, bool) {
+	var b []byte
+	var at string
+	if p.a.DB.QueryRow("SELECT body, fetched FROM page_cache WHERE scope=? AND url=?", p.Scope, u).Scan(&b, &at) != nil {
+		return nil, false
+	}
+	if t, err := time.Parse("2006-01-02T15:04:05Z", at); err != nil || time.Since(t) > p.MaxAge {
+		return nil, false
+	}
+	return Unpack(b), true
+}
+
+func (p *PageCache) Put(u string, body []byte) {
+	p.a.DB.Exec("INSERT OR REPLACE INTO page_cache VALUES(?,?,?,?)", p.Scope, u, Now(), Pack(body))
+}
+
+// Pages: how many pages are cached (a resumed crawl reports it).
+func (p *PageCache) Pages() int {
+	var n int
+	p.a.DB.QueryRow("SELECT count(*) FROM page_cache WHERE scope=?", p.Scope).Scan(&n)
+	return n
+}
+
+// Clear drops the scope's pages (the crawl completed and its listings are archived).
+func (p *PageCache) Clear() { p.a.DB.Exec("DELETE FROM page_cache WHERE scope=?", p.Scope) }
+
+// AvailabilityFor: the latest known values for some titles at one library.
+func (a *Archive) AvailabilityFor(lib string, tids []string) map[string]AvailRow {
+	out := map[string]AvailRow{}
+	for _, t := range tids {
+		var r AvailRow
+		var o, av, h, w sql.NullInt64
+		var at sql.NullString
+		if a.DB.QueryRow("SELECT at, owned, avail, holds, wait, coalesce(always,0) FROM avail_last WHERE lib=? AND tid=?", lib, t).
+			Scan(&at, &o, &av, &h, &w, &r.Always) == nil {
+			r.TID, r.At = t, at.String
+			r.Owned, r.Avail, r.Holds, r.Wait = intPtr(o), intPtr(av), intPtr(h), intPtr(w)
+			out[t] = r
+		}
+	}
+	return out
+}
+
+// CrawlRow is one entry of the crawl log.
+type CrawlRow struct {
+	Lib      string  `json:"lib"`
+	Kind     string  `json:"kind"`
+	Started  string  `json:"started"`
+	Finished *string `json:"finished"`
+	OK       bool    `json:"ok"`
+	Requests int     `json:"requests"`
+	Seen     int     `json:"seen"`
+}
+
+// RecentCrawls: the latest n crawl log entries.
+func (a *Archive) RecentCrawls(n int) []CrawlRow {
+	var out []CrawlRow
+	rows, err := a.DB.Query("SELECT lib, kind, coalesce(started,''), finished, coalesce(ok,0), coalesce(requests,0), coalesce(seen,0) FROM crawl ORDER BY id DESC LIMIT ?", n)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c CrawlRow
+		var f sql.NullString
+		var ok int
+		rows.Scan(&c.Lib, &c.Kind, &c.Started, &f, &ok, &c.Requests, &c.Seen)
+		c.OK = ok != 0
+		if f.Valid {
+			c.Finished = &f.String
+		}
+		out = append(out, c)
+	}
+	return out
 }

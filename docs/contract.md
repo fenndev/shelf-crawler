@@ -223,7 +223,8 @@ dedupe pass: one row of `work` is one card. Browsing lists show one card per `fa
 
 ## 11. Crawler HTTP API v1
 
-`shelf-crawler serve` listens on `SERVE_ADDR` (default `:8080`); the web app finds it at `SHELF_CRAWLER_URL` (default
+`shelf-crawler run` serves it next to its schedule and `shelf-crawler serve` serves it alone; it listens on `SERVE_ADDR`
+(default `:8080`); the web app finds it at `SHELF_CRAWLER_URL` (default
 `http://shelf-crawler:8080`, the Compose service name). It is meant for a private network (localhost or the Docker network),
 not the internet.
 
@@ -247,11 +248,11 @@ General rules:
   "coverage": {"libraries_known": 13159, "libraries_indexed": 15, "holdings": 1234567,
                "avail_fresh_24h": 0.62, "avail_fresh_7d": 0.98},
   "crawls": [{"lib": "tacoma", "kind": "update", "started": "…", "finished": "…", "ok": true, "requests": 2, "seen": 102}],
-  "jobs": [{"id": 17, "kind": "add", "lib": "everett", "status": "running", "phase": "crawl", "done": 120, "total": 278,
-            "message": null, "created": "…", "started": "…", "finished": null}]
-}
+  "jobs": [{"id": 17, "kind": "add", "lib": "everett", "status": "running", "message": null,
+            "created": "…", "started": "…", "finished": null}],
+  "current": "availability"
 ```
-`crawls` is the latest few per kind; `jobs` the latest 12 (replaces the web app's reads of table `job`). Messages are written
+`current` names the scheduled job running now ("" when idle). `crawls` is the latest 20 crawl log entries; `jobs` the latest 12 (replaces the web app's reads of table `job`). Messages are written
 for people; they never contain stack traces or paths.
 
 ### 11.2 `GET /v1/availability?lib=<slug>&titles=<rid>,<rid>,…`
@@ -280,16 +281,18 @@ Live copies and holds for up to 100 editions at one library.
 `not_held` (this library has no such title in the archive), `upstream` (OverDrive failed and nothing is archived).
 Responses carry `Cache-Control: private, max-age=60`.
 
-### 11.3 `GET /v1/covers/<work_id>-<size>.webp`
+### 11.3 `GET /v1/covers/<work_id>-<size>.jpg`
 
-`size` is `s` (200 px wide, cards) or `l` (400 px wide, book page), the sizes the web app renders today.
-* `200` with `image/webp`, a strong `ETag` (content hash) and `Cache-Control: public, max-age=2592000`; honours
-  `If-None-Match` with `304`.
-* `404` `not_found` when the work has no cover anywhere (`work.has_cover = 0`) or no such work: the web app renders its
-  generated cover, as now.
-* The crawler resolves each cover once (OverDrive CDN, then Open Library by ISBN with `?default=false`), keeps the original by
-  content hash and the renders on disk, and records negative answers with a retry time, so a missing cover is not re-asked on
-  every view. The web app may proxy these (keeping `/covers/<id>.webp` URLs) or link to them; it does no image work itself.
+`size` is `s` (200 px wide, cards) or `l` (400 px wide, book page), the sizes the web app renders today. A `.webp` suffix is
+accepted too (old URLs); the answer is JPEG either way (Go's standard library has no WebP encoder, and browsers go by the
+`Content-Type`).
+* `200` with `image/jpeg`, an `ETag` and `Cache-Control: public, max-age=2592000`; honours `If-None-Match` with `304`.
+* `404` `not_found` when the work has no cover anywhere, no such work, or the cover is still being fetched after 7 seconds
+  (`Cache-Control: no-store` then): the web app renders its generated cover, as now.
+* The crawler resolves each cover once (OverDrive CDN, then Open Library by ISBN with `?default=false`, at most ~40 a
+  minute), keeps the renders in `data/covers/` (disposable, capped by `COVER_CACHE_MB`, default 2048, least recently used
+  evicted hourly), and remembers "no cover anywhere" for 14 days. Network errors are not remembered. The web app proxies
+  these, keeping its `/covers/<id>.webp` URLs; it does no image work and makes no upstream request itself.
 
 ### 11.4 Admin
 
@@ -299,7 +302,11 @@ Responses carry `Cache-Control: private, max-age=60`.
 | `POST /v1/libraries/<slug>/refresh` | queue a full re-crawl; `202`, or `409 busy` if a job for it is running |
 | `POST /v1/libraries/<slug>/update` | queue an incremental crawl and availability pass |
 | `DELETE /v1/libraries/<slug>` | stop indexing it (archive data is kept) |
-| `GET /v1/libraries/find?q=<name>` | directory search ("sno isle"), for the add-library form |
+| `GET /v1/jobs` | the latest 100 admin jobs |
+
+Library search ("sno isle", a zip code) needs no endpoint: every US library is a row of `library` in the index. Each admin
+job runs under the same lock as the schedule and ends with a new export, so its result reaches the web app as a new index
+generation.
 
 The web app keeps its own admin gate (`ADMIN_TOKEN`, sessions) in front of its pages and calls these with `CRAWLER_TOKEN`.
 

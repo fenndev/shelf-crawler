@@ -3,6 +3,7 @@ module github.com/fenndev/shelf-crawler
 go 1.26.0
 
 require (
+	golang.org/x/image v0.32.0
 	golang.org/x/text v0.43.0
 	gonum.org/v1/gonum v0.17.0
 	modernc.org/sqlite v1.61.1

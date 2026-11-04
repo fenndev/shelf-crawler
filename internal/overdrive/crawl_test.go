@@ -2,6 +2,7 @@ package overdrive
 
 import (
 	"encoding/json"
+	"net/url"
 	"testing"
 )
 
@@ -43,5 +44,19 @@ func TestSplitCostPrefersFewLargeSlices(t *testing.T) {
 	}
 	if splitCost([]facetValue{{TotalItems: 30000}}) != 600 {
 		t.Fatal("an over-cap slice costs double")
+	}
+}
+
+func TestEndpoint(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://thunder.api.overdrive.com/v2/libraries/tacoma/media/availability?titleIds=1,2": "/libraries/*/media/availability",
+		"https://thunder.api.overdrive.com/v2/media/bulk?titleIds=1":                            "/media/bulk",
+		"https://img1.od-cdn.com/ImageType-400/4951-1/{C8EE0AA0-60B0}IMG400.JPG":                "/ImageType-400/*/*",
+		"https://covers.openlibrary.org/b/isbn/9780441013593-L.jpg?default=false":               "/b/isbn/*",
+	} {
+		u, _ := url.Parse(in)
+		if got := Endpoint(u); got != want {
+			t.Errorf("Endpoint(%s) = %s, want %s", in, got, want)
+		}
 	}
 }

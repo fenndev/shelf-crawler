@@ -17,12 +17,14 @@
 //	shelf-crawler consortia [--apply]             compare consortium members with their shared collection; --apply crawls
 //	                                              members with titles of their own and stops crawling the rest
 //	shelf-crawler list
+//	shelf-crawler serve                           the HTTP API only (docs/contract.md section 11); `run` also serves it
 //	shelf-crawler run                             seed if empty, then the daily schedule (update + availability + details; full refresh on the 1st)
 //
 // Environment: SHELF_DATA (data directory, default ./data), EBOOKS_DB (working index, v1), SHELF_INDEX (published v2 index,
 // default $SHELF_DATA/index/books.db), SHELF_ARCHIVE, CRAWL_RPS (default 2),
 // SEED_KEYS (for run; comma-separated keys or "all"; default tacoma,everett,anytime), RUN_AT (daily time, default 03:30),
-// MEMBER_CHECK_DAYS (how often run re-checks consortium members, default 7).
+// MEMBER_CHECK_DAYS (how often run re-checks consortium members, default 7), DAILY_REQUESTS (upstream request budget per
+// day, default 100000; 0 = none), SERVE_ADDR (HTTP API for run/serve, default :8080), CRAWLER_TOKEN (enables admin endpoints).
 package main
 
 import (
@@ -83,8 +85,19 @@ func lock(dir string) *os.File {
 	return f
 }
 
+// lockWait is lock for the daemon and API jobs: it waits for a running one-off command instead of exiting.
+func lockWait(dir string) *os.File {
+	os.MkdirAll(dir, 0o755)
+	f, err := os.OpenFile(filepath.Join(dir, "crawl.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		logger.Fatal(err)
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	return f
+}
+
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|registry|export|directory|consortia|list|run [args]")
+	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|registry|export|directory|consortia|list|serve|run [args]")
 	os.Exit(2)
 }
 
@@ -111,7 +124,10 @@ func main() {
 		logger.Fatal(err)
 	}
 	defer a.Close()
-	e := &env{ctx: ctx, a: a, od: overdrive.NewClient(cfg.rps, logger), cfg: cfg}
+	od := overdrive.NewClient(cfg.rps, logger)
+	capN, _ := strconv.Atoi(getenv("DAILY_REQUESTS", "100000"))
+	od.Rec = a.NewBudget(capN, 0.1) // the last 10% is kept for visitors' live lookups
+	e := &env{ctx: ctx, a: a, od: od, cfg: cfg}
 	if cmd == "rebuild" {
 		defer lock(cfg.data).Close()
 		check(e.rebuild(*out))
@@ -194,7 +210,19 @@ func main() {
 			logger.Fatal("unknown slug; try `shelf-crawler list`")
 		}
 		check(e.remove(libs[0].ID))
+	case "serve":
+		ap, err := newAPI(e)
+		check(err)
+		check(ap.serve(ctx))
 	case "run":
+		ap, err := newAPI(e)
+		check(err)
+		e.api = ap
+		go func() {
+			if err := ap.serve(ctx); err != nil {
+				logger.Printf("api: %v", err)
+			}
+		}()
 		e.run()
 	default:
 		usage()
@@ -255,6 +283,10 @@ func (e *env) each(cmd string, pos []string, all bool) error {
 			err = e.availability(l.ID)
 		case "refresh":
 			err = e.crawl(l.ID, "full", 0, true)
+		}
+		if errors.Is(err, overdrive.ErrBudget) {
+			logger.Printf("%s: %v; the rest waits for tomorrow's budget", l.Name, err)
+			return nil
 		}
 		if err != nil {
 			logger.Printf("%s: %v", l.Name, err)
@@ -402,8 +434,10 @@ func (e *env) run() {
 		}
 	}
 	job := func(name string, fn func() error) {
-		f := lock(e.cfg.data)
+		f := lockWait(e.cfg.data)
 		defer f.Close()
+		e.api.setCurrent(name)
+		defer e.api.setCurrent("")
 		if err := fn(); err != nil {
 			logger.Printf("%s: %v", name, err)
 		}

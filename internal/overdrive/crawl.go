@@ -226,7 +226,7 @@ func (cr *Crawler) run(ctx context.Context, params url.Values, what string) ([]R
 	if err := cr.cover(ctx, params, first, map[string]bool{}); err != nil {
 		return nil, err
 	}
-	cr.C.Log.Printf("%s: %d/%d ebooks%s (%d requests)", cr.Key, len(cr.Order), cr.Total, what, cr.C.Requests)
+	cr.C.Log.Printf("%s: %d/%d ebooks%s (%d requests)", cr.Key, len(cr.Order), cr.Total, what, cr.C.Requests())
 	return cr.Records(), nil
 }
 

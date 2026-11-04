@@ -5,7 +5,8 @@
 //	GET /v2/libraries/{key}/media/availability?titleIds=...              availability, 250 titles per request
 //	GET /v2/libraries?page=N                                             the Libby library directory (24 per page)
 //
-// Every request goes through one Client: a minimum gap between requests, retries with backoff, and a request count.
+// Every request goes through a Client: a minimum gap between requests per host, retries with backoff, a daily budget, a
+// request log, and a page cache for crawls in progress.
 package overdrive
 
 import (
@@ -17,7 +18,10 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fenndev/shelf-crawler/internal/text"
@@ -28,24 +32,97 @@ const (
 	UA      = "Shelf/1.0 (ebook catalog search; polite crawler)"
 )
 
-// Client is a polite HTTP client: at most one request per Gap, retries, a running request count.
+// Client is a polite HTTP client: a minimum gap between requests to each host (shared by every Client in the process),
+// retries with backoff, a daily request budget and a request log (Rec), and an optional page cache (Cache) that lets an
+// interrupted crawl resume without asking again for pages it already has. Safe for concurrent use.
 type Client struct {
-	HTTP     *http.Client
-	Gap      time.Duration
-	Log      *log.Logger
-	Requests int
-	last     time.Time
+	HTTP        *http.Client
+	Gap         time.Duration
+	Log         *log.Logger
+	Rec         Recorder  // budget + request log; nil = unlimited, unlogged
+	Cache       PageCache // nil = no cache
+	Interactive bool      // a visitor is waiting: may use the budget reserved for live lookups
+	n           *atomic.Int64
 }
+
+// Recorder enforces the request budget and keeps the request log.
+type Recorder interface {
+	Allow(host string, interactive bool) error
+	Record(host, endpoint string, status, bytes int, ms int64)
+}
+
+// PageCache holds the pages of a crawl in progress.
+type PageCache interface {
+	Get(url string) ([]byte, bool)
+	Put(url string, body []byte)
+}
+
+// ErrBudget: the daily request budget is spent; jobs stop and continue tomorrow.
+var ErrBudget = errors.New("daily request budget spent")
 
 func NewClient(rps float64, logger *log.Logger) *Client {
 	if rps <= 0 {
 		rps = 2
 	}
-	return &Client{HTTP: &http.Client{Timeout: 90 * time.Second}, Gap: time.Duration(float64(time.Second) / rps), Log: logger}
+	return &Client{HTTP: &http.Client{Timeout: 90 * time.Second}, Gap: time.Duration(float64(time.Second) / rps), Log: logger, n: new(atomic.Int64)}
+}
+
+// With returns a client sharing this one's pacing, budget and counter, with its own page cache.
+func (c *Client) With(cache PageCache) *Client { cp := *c; cp.Cache = cache; return &cp }
+
+// AsInteractive returns a client for requests a visitor is waiting on.
+func (c *Client) AsInteractive() *Client { cp := *c; cp.Interactive = true; cp.Cache = nil; return &cp }
+
+// Requests: how many requests this client (and its copies) made.
+func (c *Client) Requests() int { return int(c.n.Load()) }
+
+type pacer struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+var (
+	pacersMu sync.Mutex
+	pacers   = map[string]*pacer{}
+)
+
+// wait blocks until a request to host may go out (one per gap per host, across the whole process).
+func wait(ctx context.Context, host string, gap time.Duration) error {
+	pacersMu.Lock()
+	p := pacers[host]
+	if p == nil {
+		p = &pacer{}
+		pacers[host] = p
+	}
+	pacersMu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if w := time.Until(p.last.Add(gap)); w > 0 {
+		select {
+		case <-time.After(w):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	p.last = time.Now()
+	return nil
 }
 
 // ErrNotFound is returned for HTTP 404 (past the last page, unknown library, no such titles).
 var ErrNotFound = errors.New("not found")
+
+var reIDSeg = regexp.MustCompile(`^[0-9a-fA-F-]{6,}$|^\d+$|\{|\d{6}`)
+
+// Endpoint is a path with its ids blanked, for the request log ("/libraries/*/media").
+func Endpoint(u *url.URL) string {
+	parts := strings.Split(strings.TrimPrefix(u.Path, "/v2"), "/")
+	for i, p := range parts {
+		if (i > 0 && parts[i-1] == "libraries") || reIDSeg.MatchString(p) {
+			parts[i] = "*"
+		}
+	}
+	return strings.Join(parts, "/")
+}
 
 // Get fetches a thunder path with query parameters and returns the body. 404 -> ErrNotFound; other failures are retried.
 func (c *Client) Get(ctx context.Context, path string, q url.Values, tries int) ([]byte, error) {
@@ -53,24 +130,51 @@ func (c *Client) Get(ctx context.Context, path string, q url.Values, tries int) 
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
+	if c.Cache != nil {
+		if b, ok := c.Cache.Get(u); ok {
+			return b, nil
+		}
+	}
+	b, err := c.GetURL(ctx, u, tries)
+	if err == nil && c.Cache != nil {
+		c.Cache.Put(u, b)
+	}
+	return b, err
+}
+
+// GetURL fetches any URL politely (pacing per host, budget, log, retries). 404 -> ErrNotFound.
+func (c *Client) GetURL(ctx context.Context, u string, tries int) ([]byte, error) {
+	pu, err := url.Parse(u)
+	if err != nil {
+		return nil, err
+	}
+	host, ep := pu.Host, Endpoint(pu)
 	delay := 2 * time.Second
 	var lastErr error
 	for i := 0; i < tries; i++ {
-		if w := time.Until(c.last.Add(c.Gap)); w > 0 {
-			select {
-			case <-time.After(w):
-			case <-ctx.Done():
-				return nil, ctx.Err()
+		if c.Rec != nil {
+			if err := c.Rec.Allow(host, c.Interactive); err != nil {
+				return nil, err
 			}
 		}
-		c.last = time.Now()
-		c.Requests++
+		if err := wait(ctx, host, c.Gap); err != nil {
+			return nil, err
+		}
+		if c.n != nil {
+			c.n.Add(1)
+		}
+		t0 := time.Now()
 		req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 		req.Header.Set("User-Agent", UA)
 		resp, err := c.HTTP.Do(req)
+		status, size := 0, 0
 		if err == nil {
 			body, rerr := io.ReadAll(resp.Body)
 			resp.Body.Close()
+			status, size = resp.StatusCode, len(body)
+			if c.Rec != nil {
+				c.Rec.Record(host, ep, status, size, time.Since(t0).Milliseconds())
+			}
 			switch {
 			case rerr != nil:
 				err = rerr
@@ -84,9 +188,13 @@ func (c *Client) Get(ctx context.Context, path string, q url.Values, tries int) 
 					delay *= 4 // being told to slow down: slow down a lot
 				}
 			}
+		} else if c.Rec != nil {
+			c.Rec.Record(host, ep, 0, 0, time.Since(t0).Milliseconds())
 		}
 		lastErr = err
-		c.Log.Printf("%s on %s %v (retry in %s)", err, path, q, delay)
+		if c.Log != nil {
+			c.Log.Printf("%s on %s (retry in %s)", err, pu.Redacted(), delay)
+		}
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
@@ -94,7 +202,7 @@ func (c *Client) Get(ctx context.Context, path string, q url.Values, tries int) 
 		}
 		delay = min(delay*2, 2*time.Minute)
 	}
-	return nil, fmt.Errorf("giving up on %s %v: %w", path, q, lastErr)
+	return nil, fmt.Errorf("giving up on %s: %w", pu.Redacted(), lastErr)
 }
 
 // Record is one library's listing of one ebook, flattened to what the index needs (merge.py's record shape).
