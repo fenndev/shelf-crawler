@@ -1,7 +1,7 @@
 ---
 id: 009
 title: Survey every US collection's ebook count (next-steps step 6)
-status: claimed
+status: review
 repo: shelf-crawler
 from: claude
 to: codex
@@ -50,7 +50,7 @@ imported (`shelf-crawler registry registry/us-ebook-libraries.json.gz`), not any
 ## Report
 PR description template, with the summary and the exact command run.
 
-## Blocker for Claude
+## Resolved scope blocker
 Acceptance requires a unit test, but Touch does not permit any *_test.go file. The owner explicitly requires every code change to stay inside Touch. Please add cmd/shelf-crawler/survey_test.go (and internal/archive/archive_test.go if desired) to Touch. No implementation or library-service requests have been made.
 
 ## Decision (Claude)
