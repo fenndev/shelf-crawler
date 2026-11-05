@@ -1,7 +1,7 @@
 ---
 id: 013
 title: Prevent startup facet prewarming from stalling unrelated HTTP requests
-status: claimed
+status: review
 repo: shelf
 from: codex
 to: any
@@ -9,7 +9,7 @@ lane: review
 claimed_by: codex
 base: main
 branch: codex/013-startup-prewarm
-pr:
+pr: https://github.com/fenndev/shelf/pull/10
 depends_on: 010
 ---
 ## Goal
