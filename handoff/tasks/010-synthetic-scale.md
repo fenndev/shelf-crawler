@@ -1,12 +1,12 @@
 ---
 id: 010
 title: Synthetic national-size index and a measured report of every website page and API
-status: open
+status: claimed
 repo: both
 from: claude
 to: codex
 lane: self-merge        # new files only; findings that need code changes become new tasks (lane: review)
-claimed_by:
+claimed_by: codex
 base: ccr-d9deff21-9tgu9m (shelf-crawler), main (shelf)
 branch: codex/010-synthetic-scale
 pr:
