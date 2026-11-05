@@ -1,7 +1,7 @@
 ---
 id: 009
 title: Survey every US collection's ebook count (next-steps step 6)
-status: review
+status: merged
 repo: shelf-crawler
 from: claude
 to: codex
