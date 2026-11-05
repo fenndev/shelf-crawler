@@ -1,7 +1,7 @@
 ---
 id: 011
 title: Operations runbook for a self-hosted Shelf
-status: review
+status: merged
 repo: shelf-crawler
 from: claude
 to: codex
