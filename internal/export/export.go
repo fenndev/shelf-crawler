@@ -91,71 +91,36 @@ func Build(o Options) (st Stats, err error) {
 	}
 	logf("export: %d books -> %d works", len(s.books), len(works))
 
-	// holdings (consortium members lose the rows their parent already holds: those are the shared collection)
-	parentRids := map[int]map[string]bool{} // v2 lib id -> rids
-	for _, a := range s.avail {
-		l := byV1[a.lib]
-		if l == nil {
-			continue
+	// holdings (consortium members lose the rows their parent already holds: those are the shared collection). Streamed one
+	// library at a time from the working index (its avail_lib index), here to count and again when writing: a national
+	// working index has tens of millions of rows, which do not fit in memory several times over.
+	isParent := map[int]bool{}
+	for _, l := range libs {
+		if l.parent != 0 {
+			isParent[l.parent] = true
 		}
-		if parentRids[l.id] == nil {
-			parentRids[l.id] = map[string]bool{}
-		}
-		parentRids[l.id][a.rid] = true
 	}
-	type hkey struct {
-		work *work
-		lib  int
+	parentRids, err := loadParentRids(o.Src, byV1, isParent)
+	if err != nil {
+		return st, err
 	}
-	type hold struct {
-		best     availRow
-		editions int
-		fmts     int64
-	}
-	holds := map[hkey]*hold{}
-	var hOrder []hkey
-	score := holdingScore
-	dropped := 0
-	for _, a := range s.avail {
-		l, w := byV1[a.lib], workOf[a.book]
-		if l == nil || w == nil {
-			continue
-		}
-		if l.parent != 0 && parentRids[l.parent][a.rid] {
-			dropped++
-			continue
-		}
-		k := hkey{w, l.id}
-		h := holds[k]
-		if h == nil {
-			h = &hold{best: a}
-			holds[k] = h
-			hOrder = append(hOrder, k)
-		} else if score(a) > score(h.best) {
-			h.best = a
-		}
-		h.editions++
-		h.fmts |= a.fmts
+	libHasRows := map[int]bool{}
+	nLibsOf := map[*work]int{}
+	fmtOfWork := map[*work]int64{}
+	dropped, err := streamHoldings(o.Src, byV1, workOf, parentRids, func(lib int, wk *work, h *hold) {
+		libHasRows[lib] = true
+		nLibsOf[wk]++
+		fmtOfWork[wk] |= h.fmts
+	})
+	if err != nil {
+		return st, err
 	}
 	if dropped > 0 {
 		logf("export: %d consortium-member rows dropped (held by the consortium itself)", dropped)
 	}
-	libHasRows := map[int]bool{}
-	for _, k := range hOrder {
-		libHasRows[k.lib] = true
-	}
-	libsOfWork := map[*work]map[int]bool{}
-	fmtOfWork := map[*work]int64{}
-	for _, k := range hOrder {
-		if libsOfWork[k.work] == nil {
-			libsOfWork[k.work] = map[int]bool{}
-		}
-		libsOfWork[k.work][k.lib] = true
-		fmtOfWork[k.work] |= holds[k].fmts
-	}
 	var live []*work
 	for _, w := range works {
-		w.nLibs = len(libsOfWork[w])
+		w.nLibs = nLibsOf[w]
 		for _, b := range w.books {
 			w.pop = max(w.pop, b.pop)
 		}
@@ -343,16 +308,17 @@ func Build(o Options) (st Stats, err error) {
 	// holdings
 	nHold := 0
 	nWorksOfLib := map[int]int{}
-	for _, k := range hOrder {
-		if k.work.nLibs == 0 {
-			continue
+	if _, err := streamHoldings(o.Src, byV1, workOf, parentRids, func(lib int, wk *work, h *hold) {
+		if wk.nLibs == 0 {
+			return
 		}
-		h := holds[k]
 		a := h.best
 		w.exec(`INSERT INTO holding(work_id,lib_id,edition_id,editions,fmts,owned,avail,holds,wait,always,avail_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			k.work.id, k.lib, edID[a.rid], h.editions, h.fmts, a.owned, a.avail, a.holds, a.wait, a.always, libAvailAt(libs, k.lib))
+			wk.id, lib, edID[a.rid], h.editions, h.fmts, a.owned, a.avail, a.holds, a.wait, a.always, libAvailAt(libs, lib))
 		nHold++
-		nWorksOfLib[k.lib]++
+		nWorksOfLib[lib]++
+	}); err != nil {
+		return st, err
 	}
 	for id, n := range nWorksOfLib {
 		w.exec("UPDATE library SET n_works=? WHERE id=?", n, id)
@@ -869,4 +835,89 @@ func cachedCoverStatus(dir string, now time.Time) map[int]any {
 		}
 	}
 	return out
+}
+
+// hold: one library's holding of one work while it is being built: the best edition (holdingScore), how many editions it
+// has there, and their formats.
+type hold struct {
+	best     availRow
+	editions int
+	fmts     int64
+}
+
+// loadParentRids: the reserve ids each consortium (a library some other library names as parent) holds, so its members'
+// copies of the shared collection can be told from their own (Advantage) titles.
+func loadParentRids(db *sql.DB, byV1 map[int]*lib, isParent map[int]bool) (map[int]map[string]bool, error) {
+	out := map[int]map[string]bool{}
+	for v1, l := range byV1 {
+		if !isParent[l.id] {
+			continue
+		}
+		rows, err := db.Query("SELECT rid FROM avail WHERE lib_id=?", v1)
+		if err != nil {
+			return nil, err
+		}
+		set := map[string]bool{}
+		for rows.Next() {
+			var rid string
+			rows.Scan(&rid)
+			set[rid] = true
+		}
+		rows.Close()
+		out[l.id] = set
+	}
+	return out, nil
+}
+
+// streamHoldings reads the working index's availability rows library by library (ORDER BY lib_id uses avail_lib) and
+// calls fn once per (library, work) with that library's best edition of the work, in row order. Memory is one library's
+// collection, not the whole country's. Returns how many consortium-member rows were dropped as the shared collection.
+func streamHoldings(db *sql.DB, byV1 map[int]*lib, workOf map[int]*work, parentRids map[int]map[string]bool,
+	fn func(lib int, w *work, h *hold)) (int, error) {
+	rows, err := db.Query(`SELECT book_id, lib_id, rid, coalesce(fmts,0), coalesce(atype,0), owned, avail, holds, wait
+		FROM avail ORDER BY lib_id, book_id, rid`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	cur, dropped := -1, 0
+	var order []*work
+	acc := map[*work]*hold{}
+	flush := func() {
+		for _, w := range order {
+			fn(cur, w, acc[w])
+		}
+		order = order[:0]
+		clear(acc)
+	}
+	for rows.Next() {
+		var a availRow
+		if err := rows.Scan(&a.book, &a.lib, &a.rid, &a.fmts, &a.always, &a.owned, &a.avail, &a.holds, &a.wait); err != nil {
+			return 0, err
+		}
+		l, w := byV1[a.lib], workOf[a.book]
+		if l == nil || w == nil {
+			continue
+		}
+		if l.id != cur {
+			flush()
+			cur = l.id
+		}
+		if l.parent != 0 && parentRids[l.parent][a.rid] {
+			dropped++
+			continue
+		}
+		h := acc[w]
+		if h == nil {
+			h = &hold{best: a}
+			acc[w] = h
+			order = append(order, w)
+		} else if holdingScore(a) > holdingScore(h.best) {
+			h.best = a
+		}
+		h.editions++
+		h.fmts |= a.fmts
+	}
+	flush()
+	return dropped, rows.Err()
 }

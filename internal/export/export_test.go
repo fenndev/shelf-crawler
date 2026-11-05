@@ -345,3 +345,33 @@ func TestLibrarySlugsAreStable(t *testing.T) {
 		t.Errorf("slugKey %q", k)
 	}
 }
+
+func TestApplyLive(t *testing.T) {
+	db, a, out := fixture(t)
+	v2 := build(t, db, a, out)
+	three, zero := 3, 0
+	n, err := ApplyLive(db, out, []Live{
+		{Lib: "tacoma", Rid: "r-frank-1", At: "2026-11-05T01:00:00Z", Owned: &three, Avail: &three, Holds: &zero},
+		{Lib: "nowhere", Rid: "r-frank-1", At: "2026-11-05T01:00:00Z", Avail: &three}, // unknown library: skipped
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("ApplyLive = %d, %v; want 1 holding", n, err)
+	}
+	// the working index has the answer
+	if got := one[int](t, db, "SELECT avail FROM avail WHERE rid='r-frank-1' AND lib_id=0"); got != 3 {
+		t.Errorf("working index avail = %d, want 3", got)
+	}
+	// the published holding now shows the edition with copies free, with the live time
+	var rid, at string
+	var avail int
+	if err := v2.QueryRow(`SELECT e.rid, h.avail, h.avail_at FROM holding h JOIN edition e ON e.id=h.edition_id JOIN library l ON l.id=h.lib_id
+		WHERE h.work_id=10 AND l.slug='tacoma'`).Scan(&rid, &avail, &at); err != nil {
+		t.Fatal(err)
+	}
+	if rid != "r-frank-1" || avail != 3 || at != "2026-11-05T01:00:00Z" {
+		t.Errorf("holding = %s, %d, %s; want r-frank-1, 3, the live time", rid, avail, at)
+	}
+	if n, _ := ApplyLive(db, out, nil); n != 0 {
+		t.Errorf("empty batch updated %d", n)
+	}
+}
