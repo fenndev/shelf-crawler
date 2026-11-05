@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -464,8 +465,9 @@ func (e *env) export() error {
 	for _, l := range washington {
 		states[l[0]], kinds[l[0]] = "WA", "public"
 	}
+	fullDays, _ := strconv.Atoi(getenv("SIMILAR_FULL_DAYS", "7"))
 	_, err := export.Build(export.Options{Src: e.db, Archive: e.a, Out: e.cfg.index, States: states, Kinds: kinds,
-		CoverDir: filepath.Join(e.cfg.data, "covers"), Generator: generator(), Log: logger})
+		CoverDir: filepath.Join(e.cfg.data, "covers"), SimilarFullDays: fullDays, Generator: generator(), Log: logger})
 	return err
 }
 

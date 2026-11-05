@@ -749,11 +749,3 @@ func itoa64(v int64) string {
 	}
 	return string(b[i:])
 }
-
-// similarAll computes every work's list in parallel.
-func similarAll(in *simInput) [][]neighbour {
-	x := buildSimIndex(in)
-	out := make([][]neighbour, len(in.works))
-	parallel(len(in.works), func(i int) { out[i] = x.neighbours(i) })
-	return out
-}
