@@ -30,6 +30,7 @@ shelf-crawler consortia [--apply]        # consortium members vs their shared co
                                          # members with titles of their own and stops crawling members without
 shelf-crawler remove tacoma | list | directory
 shelf-crawler registry FILE              # import the national library list (registry/us-ebook-libraries.json.gz ships with the image)
+shelf-crawler survey [--states all] [--kinds all] [--refresh] # cached collection ebook counts (no catalogue crawl)
 shelf-crawler serve                      # the HTTP API only (docs/contract.md section 11)
 shelf-crawler run                        # daemon: the HTTP API, seed SEED_KEYS, then the daily schedule (below)
 ```

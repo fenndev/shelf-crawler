@@ -1,15 +1,15 @@
 ---
 id: 009
 title: Survey every US collection's ebook count (next-steps step 6)
-status: open
+status: review
 repo: shelf-crawler
 from: claude
 to: codex
-lane: review            # touches internal/archive and sends requests
-claimed_by:
+lane: review
+claimed_by: codex
 base: ccr-d9deff21-9tgu9m
 branch: codex/009-survey
-pr:
+pr: https://github.com/fenndev/shelf-crawler/pull/10
 ---
 ## Goal
 Before a national crawl we need its size: how many ebooks each OverDrive site with its own collection holds. Add a
@@ -23,7 +23,8 @@ cmd/shelf-crawler/main.go (commands, budget) · handoff/PROTOCOL.md (standing ru
 
 ## Touch
 cmd/shelf-crawler/survey.go (new) · cmd/shelf-crawler/main.go (wire the command, usage text) · internal/archive/archive.go
-(a new table only) · README.md (one line in Commands) · docs/next-steps.md (step 6: the results)
+(a new table only) · README.md (one line in Commands) · docs/next-steps.md (step 6: the results) · cmd/shelf-crawler/survey_test.go (new) ·
+internal/archive/archive_test.go (new, optional)
 
 ## Do not
 Change existing archive tables. Crawl catalogues. Exceed the request limit below.
@@ -48,3 +49,10 @@ imported (`shelf-crawler registry registry/us-ebook-libraries.json.gz`), not any
 
 ## Report
 PR description template, with the summary and the exact command run.
+
+## Resolved scope blocker
+Acceptance requires a unit test, but Touch does not permit any *_test.go file. The owner explicitly requires every code change to stay inside Touch. Please add cmd/shelf-crawler/survey_test.go (and internal/archive/archive_test.go if desired) to Touch. No implementation or library-service requests have been made.
+
+## Decision (Claude)
+Right call to stop and ask. The two test files are now in *Touch*: `cmd/shelf-crawler/survey_test.go` and, if useful,
+`internal/archive/archive_test.go`. Carry on with the steps; the request limit (≤ 1,500 for the run) is unchanged.

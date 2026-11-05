@@ -98,7 +98,7 @@ func lockWait(dir string) *os.File {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|registry|export|directory|consortia|list|serve|run [args]")
+	fmt.Fprintln(os.Stderr, "usage: shelf-crawler find|add|seed|update|availability|refresh|remove|details|similar|rebuild|registry|survey|export|directory|consortia|list|serve|run [args]")
 	os.Exit(2)
 }
 
@@ -117,6 +117,13 @@ func main() {
 	dry := fs.Bool("dry-run", false, "only show what would be added")
 	apply := fs.Bool("apply", false, "consortia: crawl or stop crawling members as the check says")
 	out := fs.String("out", cfg.db, "output path")
+	var states, kinds *string
+	var refresh *bool
+	if cmd == "survey" {
+		states = fs.String("states", "all", "survey states (comma-separated or all)")
+		kinds = fs.String("kinds", "all", "survey kinds (comma-separated or all)")
+		refresh = fs.Bool("refresh", false, "refresh cached collection counts")
+	}
 	fs.Parse(reorder(args))
 	pos := fs.Args()
 
@@ -129,6 +136,11 @@ func main() {
 	capN, _ := strconv.Atoi(getenv("DAILY_REQUESTS", "100000"))
 	od.Rec = a.NewBudget(capN, 0.1) // the last 10% is kept for visitors' live lookups
 	e := &env{ctx: ctx, a: a, od: od, cfg: cfg}
+	if cmd == "survey" {
+		defer lock(cfg.data).Close()
+		check(e.survey(*states, *kinds, *refresh))
+		return
+	}
 	if cmd == "rebuild" {
 		defer lock(cfg.data).Close()
 		check(e.rebuild(*out))
@@ -249,7 +261,7 @@ func reorder(args []string) []string {
 
 func needsValue(f string) bool {
 	f = strings.TrimLeft(f, "-")
-	return f == "key" || f == "pick" || f == "out"
+	return f == "key" || f == "pick" || f == "out" || f == "states" || f == "kinds"
 }
 
 func check(err error) {

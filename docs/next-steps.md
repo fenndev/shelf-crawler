@@ -55,7 +55,13 @@ github.com/fenndev/shelf (SvelteKit); this repository is the crawler and databas
    availability priority remains an open question below.
 6. **Measure national scale** before crawling it. The registry (`694a3ca`) answers most classification work: 1,312
    OverDrive sites with their own collection (443 public, 196 consortia), and 2,138 members borrowing through consortia.
-   Ebook counts per collection and total distinct titles remain to be measured.
+   The 2026-11-05 scratch `survey --states all --kinds all` measured all 1,312 collections with 1,312 requests:
+   29,250,517 collection-title counts, including duplicates across collections; 23 collections had zero ebooks.
+   By kind: public 443 / 17,938,369 ebooks; consortium 196 / 8,699,500; academic 367 / 2,246,102;
+   special 305 / 366,429; school 1 / 117. Largest reported collection: Pueblo, 838,345 ebooks.
+   The registry includes non-public and QA sites (e.g. `qa`, 224,519 ebooks); classification needs review before
+   treating the sum as public-library coverage. Total distinct titles still require measurement. Counts are archived
+   in `collection_size`; the 30-day cache was checked with a second run making zero requests. Full output: task 009 PR.
 7. **Scale out** by configuration: `CRAWL_STATES=WA`, then a few states, then `all`, after contacting OverDrive. Watch
    `/v1/status`, coverage and the archive's `request_log` as the daily scheduler adds libraries within its budget.
 8. **Borrowing (goal 4)**, after OverDrive approval:
