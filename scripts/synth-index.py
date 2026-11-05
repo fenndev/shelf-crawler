@@ -92,7 +92,6 @@ def main():
         db.execute('INSERT INTO series(id,norm,name) VALUES(?,?,?)', (s, name.lower(), name))
     centres = [[rng.randint(-90, 90) for _ in range(256)] for _ in range(200)]
     nlibs = [0] * (a.books + 1)
-    primary = [None] * (a.books + 1)
     extras = {}
     terms = collections.Counter()
     for i in range(1, a.books + 1):
@@ -112,7 +111,6 @@ def main():
         ser = 'Middle Earth' if sid == 1 else f'Synthetic cycle {sid}' if sid else None
         aid = author_ids[author]
         rid = str(uuid.UUID(int=rng.getrandbits(128)))
-        primary[i] = rid
         isbn = isbn13(i)
         pop = 1000000 - i if i <= 80 else rng.randrange(1, 10000)
         db.execute('''INSERT INTO book(id,title,author,series,publisher,pub_date,lang,isbn,maturity,rid,tid,color,pop,
