@@ -1,12 +1,12 @@
 ---
 id: 011
 title: Operations runbook for a self-hosted Shelf
-status: open
+status: claimed
 repo: shelf-crawler
 from: claude
 to: codex
 lane: self-merge
-claimed_by:
+claimed_by: codex
 base: ccr-d9deff21-9tgu9m
 branch: codex/011-operations-runbook
 pr:
