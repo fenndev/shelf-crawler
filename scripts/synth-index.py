@@ -179,6 +179,9 @@ def main():
         deletions = {word} | {word[:j] + word[j+1:] for j in range(len(word))}
         db.executemany('INSERT INTO spell VALUES(?,?)', [(d, tid) for d in sorted(deletions)])
     db.executemany('INSERT INTO meta VALUES(?,?)', [('merged_at', STAMP), ('version', f'synthetic/{a.seed}/{a.books}/{a.libraries}'), ('synthetic_seed', str(a.seed))])
+    # A bilingual series exercises the website's default-language selector.
+    db.execute("UPDATE book SET series='Middle Earth',series_id=1,series_pos=2,lang='fr' WHERE id=12")
+    db.execute("UPDATE book_fts SET series='Middle Earth' WHERE book_id=12")
     db.execute('ANALYZE')
     db.commit()
     for table in ['book', 'edition', 'avail', 'author', 'book_author', 'book_subject', 'book_tags', 'embed', 'term', 'spell']:
