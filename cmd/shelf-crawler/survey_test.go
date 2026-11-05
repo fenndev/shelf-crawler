@@ -113,3 +113,12 @@ func TestSurveyFiltersAndBudget(t *testing.T) {
 		t.Fatal("run limit ignored")
 	}
 }
+
+func TestSurveyCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	_, err := collectSurvey(ctx, []registry.Entry{{Key: "a"}, {Key: "b"}}, nil, false, time.Now(), func(context.Context, string) (int, error) { calls++; cancel(); return 1, nil }, func(archive.CollectionSize) error { t.Fatal("cancelled result stored"); return nil }, io.Discard)
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+}

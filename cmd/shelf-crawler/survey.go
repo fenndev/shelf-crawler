@@ -85,7 +85,10 @@ func collectSurvey(ctx context.Context, entries []registry.Entry, latest map[str
 		row, known := latest[e.Key]
 		if surveyDue(row, known, refresh, now) {
 			n, err := count(ctx, e.Key)
-			if errors.Is(err, overdrive.ErrBudget) || ctx.Err() != nil {
+			if ctx.Err() != nil {
+				return items, ctx.Err()
+			}
+			if errors.Is(err, overdrive.ErrBudget) {
 				return items, err
 			}
 			if err != nil {
@@ -95,7 +98,7 @@ func collectSurvey(ctx context.Context, entries []registry.Entry, latest map[str
 				}
 				continue
 			}
-			row = archive.CollectionSize{Key: e.Key, At: archive.Now(), Ebooks: n}
+			row = archive.CollectionSize{Key: e.Key, At: time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"), Ebooks: n}
 			if err := put(row); err != nil {
 				return items, err
 			}
