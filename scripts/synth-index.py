@@ -145,9 +145,9 @@ def main():
         if i % 10000 == 0:
             db.commit()
             print(f'books={i} elapsed={time.monotonic()-t0:.1f}s', flush=True)
-    # Cap collection sizes by N; first library owns all books so every work is exercised.
+    # Cap sizes by N; the first collection covers every work at sizes up to 800k.
     for lid, key in enumerate(keys):
-        count = a.books if lid == 0 else min(a.books, 800000, max(20, int(rng.lognormvariate(math.log(15000), 1.4))))
+        count = min(a.books, 800000) if lid == 0 else min(a.books, 800000, max(20, int(rng.lognormvariate(math.log(15000), 1.4))))
         ids = range(1, a.books + 1) if count == a.books else sorted(set(range(1, 81)) | set(rng.sample(range(81, a.books + 1), min(count, a.books - 80))))
         rows = []
         for i in ids:
