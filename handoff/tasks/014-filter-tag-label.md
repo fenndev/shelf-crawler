@@ -1,7 +1,7 @@
 ---
 id: 014
 title: Label the tag-filter search field
-status: claimed
+status: review
 repo: shelf
 from: codex
 to: any
@@ -9,7 +9,7 @@ lane: self-merge
 claimed_by: codex
 base: main
 branch: codex/014-filter-tag-label
-pr:
+pr: https://github.com/fenndev/shelf/pull/9
 ---
 ## Goal
 Task 012's computed-DOM audit found the "Filter tags…" search input has only a placeholder, with no label, aria-label or
