@@ -342,17 +342,20 @@ in a separate app database, not in `books.db`). `/v1/ratings/…` is reserved fo
 ## 12. Known limitations inherited from the web app's rules
 
 The same-work rules are a port of the web app's (`internal/match`, pinned by golden tests generated from `util.js`) with
-one deliberate change: identical titles whose subtitles both name something and share no word are two works ("Libby Loves
-Science: Mix and Measure" / "…: States of Matter", "The Hallowed Isle: The Book of the Sword" / "…of the Spear"), unless
-one subtitle reads as an edition blurb ("A Penguin Enriched eBook Classic", "HTML Edition"). On the test data that split
-184 pairs of distinct books and kept 25 blurb pairs together. The golden test allows exactly that difference. Still open:
-* subtitles that differ only by a number or grade still merge (workbooks "Summer Before Grade 2" / "Grade K", "Century,
-  Book 1" / "Book 2");
-* "Title" merges with "Title: other-work subtitle" (the web app's issue F2), and volume numbers that appear only in the
-  subtitle ("Century, Book 1" / "Book 2") are not seen;
-* CJK volume markers (上/中/下) and bracketed Roman numerals are not seen as volumes, series twins are not checked for author,
-  and the first-name rule splits some nicknames (Frances / Fanny Burney). Fixing them is now a crawler change plus a
-  golden-test update.
+these deliberate changes; the golden test allows exactly them and fails on any other difference:
+* identical titles whose subtitles both name something and share no word are two works ("Libby Loves Science: Mix and
+  Measure" / "…: States of Matter"), and so are identical titles whose subtitles number different volumes or grades
+  ("Century: Book 1" / "Book 2", "Summer Before Grade 2" / "Grade K"), unless a subtitle reads as an edition blurb ("A
+  Penguin Enriched eBook Classic", "Revised and Expanded Edition with Over 175 Recipes");
+* CJK volume markers (上 / 中 / 下, alone in brackets or as the last word) and Roman numerals in brackets ("Rome (II)")
+  are read as volume numbers;
+* common English nicknames match their formal first name when the surname matches (Fanny / Frances Burney, Tom / Thomas).
+On the Tacoma, Everett and Anytime data these split about 200 pairs of distinct books (workbooks by grade, volumes, two
+different books sharing a title) and keep edition pairs together. Still open:
+* "Title" merges with "Title: other-work subtitle" (the web app's issue F2): a one-sided subtitle cannot be told from an
+  edition's ("Frankenstein" / "Frankenstein: Or, the Modern Prometheus"), so it stays merged;
+* a volume number on one side only ("Dune" / "Dune: Book 1 of the Dune Chronicles") stays merged for the same reason.
+Series twins are grouped by series, language and author before they are compared.
 
 ## 13. Decisions for the owner
 

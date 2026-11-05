@@ -240,6 +240,31 @@ func jsTrim(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == 0xFEFF })
 }
 
+// nickname: common English diminutives -> the formal first name, for authors whose surnames already match. Only names with
+// one usual expansion (not Pat, Sam, Alex, Chris); prefixes (Dan / Daniel) are matched by the prefix rule already.
+var nickname = func() map[string]string {
+	m := map[string]string{}
+	for formal, nicks := range map[string]string{
+		"frances": "fanny", "william": "bill billy will willy", "robert": "bob bobby rob robbie", "richard": "dick rick ricky",
+		"james": "jim jimmy", "michael": "mike mickey", "thomas": "tom tommy", "elizabeth": "liz lizzie beth betty eliza bess",
+		"margaret": "peggy maggie meg", "sarah": "sally", "david": "dave", "joseph": "joe joey", "edward": "ted ned eddie",
+		"charles": "chuck charlie", "anthony": "tony", "john": "jack johnny", "jennifer": "jen jenny", "stephen": "steve steven",
+		"katherine": "kate katie kathy catherine", "henry": "hank harry", "theodore": "teddy", "lawrence": "larry",
+	} {
+		for _, n := range strings.Fields(nicks) {
+			m[n] = formal
+		}
+	}
+	return m
+}()
+
+func or(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
 func nameParts(x string) []string {
 	f := strings.ReplaceAll(strings.ReplaceAll(Fold(x), "ø", "o"), "æ", "ae")
 	var out []string
@@ -272,6 +297,9 @@ func sameAuthor1(a, b string) bool {
 	if fa == fb || (len(fa) >= 5 && len(fb) >= 5 && DL(fa, fb, 1) <= 1) ||
 		(min(len(fa), len(fb)) >= 3 && (strings.HasPrefix(fa, fb) || strings.HasPrefix(fb, fa))) {
 		return true
+	}
+	if ca, cb := nickname[fa], nickname[fb]; (ca != "" || cb != "") && or(ca, fa) == or(cb, fb) {
+		return true // Fanny / Frances Burney, Bill / William, Tom / Thomas (a crawler rule: util.js splits these)
 	}
 	lead := func(p []string) (string, bool) {
 		i := 0
@@ -343,6 +371,76 @@ func VolNums(t string) map[float64]bool {
 	for _, m := range reNumWord.FindAllStringSubmatch(f, -1) {
 		out[numWords[m[1]]] = true
 	}
+	for n := range volMarkers(t) {
+		out[n] = true
+	}
+	return out
+}
+
+// volMarkers: volume markers util.js does not read, so the crawler's rules differ from the web app's here (match_test.go):
+// CJK 上 / 中 / 下 alone in brackets or as the last word ("三体（上）", "三体 下"; not inside a word: 天下), and Roman
+// numerals in brackets ("Rome (II)"; bare ones are left alone: "I" is a word).
+func volMarkers(t string) map[float64]bool {
+	out := map[float64]bool{}
+	for _, m := range reCJKVol.FindAllStringSubmatch(t, -1) {
+		out[cjkVol[m[1]+m[2]]] = true
+	}
+	for _, m := range reRomanBr.FindAllStringSubmatch(Fold(t), -1) {
+		if n := roman(m[1]); n > 0 {
+			out[float64(n)] = true
+		}
+	}
+	return out
+}
+
+var (
+	reCJKVol  = regexp.MustCompile(`[（(【\[]\s*([上中下])\s*[）)】\]]|(?:^|\s)([上中下])\s*$`)
+	cjkVol    = map[string]float64{"上": 1, "中": 2, "下": 3}
+	reRomanBr = regexp.MustCompile(`[（(\[]\s*([ivxlc]+)\s*[）)\]]`)
+	reGradeK  = regexp.MustCompile(`(?i)\b(?:grade\s*k|kindergarten)\b`)
+	rePreK    = regexp.MustCompile(`(?i)\bpre-?k\b`)
+)
+
+// roman: the value of a lower-case Roman numeral (0 if it is not a well-formed one below 400).
+func roman(s string) int {
+	v := map[byte]int{'i': 1, 'v': 5, 'x': 10, 'l': 50, 'c': 100}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := v[s[i]]
+		if i+1 < len(s) && v[s[i+1]] > c {
+			n -= c
+		} else {
+			n += c
+		}
+	}
+	if n <= 0 || n >= 400 || toRoman(n) != s {
+		return 0
+	}
+	return n
+}
+
+func toRoman(n int) string {
+	vals := []int{100, 90, 50, 40, 10, 9, 5, 4, 1}
+	syms := []string{"c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"}
+	out := ""
+	for i, v := range vals {
+		for n >= v {
+			out += syms[i]
+			n -= v
+		}
+	}
+	return out
+}
+
+// subVols: the volume or grade numbers in a subtitle ("Book 2", "Grade 3", "Grade K" = 0, "Pre-K" = -1).
+func subVols(s string) map[float64]bool {
+	out := VolNums(s)
+	if reGradeK.MatchString(s) {
+		out[0] = true
+	}
+	if rePreK.MatchString(s) {
+		out[-1] = true
+	}
 	return out
 }
 
@@ -406,6 +504,16 @@ translation version unabridged abridged complete original revised anniversary de
 enriched html manuscript with by`))
 
 // distinctSubtitles: both subtitles name something (not an edition blurb) and have no word in common.
+// blurbish: the subtitle reads as an edition blurb (brackets included: "(2014 Edition)").
+func blurbish(s string) bool {
+	for _, w := range words(Fold(s)) {
+		if blurb[w] {
+			return true
+		}
+	}
+	return false
+}
+
 func distinctSubtitles(a, b string) bool {
 	if a == "" || b == "" {
 		return false
@@ -446,7 +554,13 @@ func SameWork(a, b Rec) bool {
 		// The very same title: one work, unless both carry a real subtitle and the two share no word ("Libby Loves
 		// Science: Mix and Measure" / "…: States of Matter", "The Hallowed Isle: The Book of the Sword" / "…of the Spear").
 		// A subtitle that reads as an edition blurb ("A Penguin Enriched eBook Classic", "HTML Edition") never splits.
-		// This is the one rule where the crawler deliberately differs from the web app's util.js (see match_test.go).
+		// Likewise when both subtitles number a volume or grade and the numbers differ ("Century: Book 1" / "Book 2",
+		// "Summer Before: Grade 2" / "Grade K"). These are where the crawler deliberately differs from the web app's
+		// util.js (see match_test.go).
+		if va, vb := subVols(a.Subtitle), subVols(b.Subtitle); len(va) > 0 && len(vb) > 0 && !sameSet(va, vb) &&
+			!blurbish(a.Subtitle) && !blurbish(b.Subtitle) { // "Revised Edition with Over 175 Recipes" is an edition
+			return false
+		}
 		return !distinctSubtitles(a.Subtitle, b.Subtitle)
 	}
 	if disjoint(tailTokens(a.Title), tailTokens(b.Title)) {
