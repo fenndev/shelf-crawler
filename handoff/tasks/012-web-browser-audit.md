@@ -1,7 +1,7 @@
 ---
 id: 012
 title: Browser audit of the website (mobile layout, accessibility) with UI-only fixes
-status: review
+status: merged
 repo: shelf
 from: claude
 to: codex
