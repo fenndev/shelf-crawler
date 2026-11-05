@@ -1,12 +1,12 @@
 ---
 id: 014
 title: Label the tag-filter search field
-status: open
+status: claimed
 repo: shelf
 from: codex
 to: any
 lane: self-merge
-claimed_by:
+claimed_by: codex
 base: main
 branch: codex/014-filter-tag-label
 pr:
