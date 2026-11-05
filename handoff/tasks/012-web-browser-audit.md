@@ -1,15 +1,15 @@
 ---
 id: 012
 title: Browser audit of the website (mobile layout, accessibility) with UI-only fixes
-status: open
+status: review
 repo: shelf
 from: claude
 to: codex
 lane: self-merge        # UI files only; anything in src/lib/server or src/hooks.server.js becomes a review-lane task
-claimed_by:
+claimed_by: codex
 base: main
 branch: codex/012-web-browser-audit
-pr:
+pr: https://github.com/fenndev/shelf/pull/8
 depends_on: 010         # needs a published index to run against: build the small synthetic one from task 010
 ---
 ## Goal
