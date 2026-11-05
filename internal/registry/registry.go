@@ -70,5 +70,18 @@ func Parse(b []byte) ([]Entry, error) {
 	if len(f.Libraries) == 0 {
 		return nil, fmt.Errorf("no libraries in the registry file")
 	}
-	return f.Libraries, nil
+	out := f.Libraries[:0]
+	for _, e := range f.Libraries {
+		if !IsTestSite(e) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
+
+var reTestName = regexp.MustCompile(`(?i)\btesting\b|\bdemo\b`)
+
+// IsTestSite: OverDrive's own test and demo sites and vendors' testing accounts ("QA Integration Site", "OverDrive
+// Corporate Demo", "OCLC TESTING ACCOUNT", ...), which the registry lists like libraries. They are never crawled or offered
+// to visitors. ("Training" is not a marker: training centres are real institutions.)
+func IsTestSite(e Entry) bool { return e.Key == "qa" || reTestName.MatchString(e.Name) }
