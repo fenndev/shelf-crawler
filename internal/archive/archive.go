@@ -35,6 +35,7 @@ import (
 )
 
 const schema = `
+CREATE TABLE IF NOT EXISTS collection_size(key TEXT NOT NULL, at TEXT NOT NULL, ebooks INTEGER, PRIMARY KEY(key, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS title(tid TEXT PRIMARY KEY, fetched TEXT NOT NULL, found INTEGER NOT NULL, body BLOB) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS slim(tid TEXT PRIMARY KEY, body BLOB NOT NULL) WITHOUT ROWID;
@@ -940,4 +941,32 @@ func (a *Archive) RecentCrawls(n int) []CrawlRow {
 		out = append(out, c)
 	}
 	return out
+}
+
+// CollectionSize is an observed catalogue ebook count, including zero.
+type CollectionSize struct {
+	Key, At string
+	Ebooks  int
+}
+
+func (a *Archive) PutCollectionSize(s CollectionSize) error {
+	_, err := a.DB.Exec("INSERT INTO collection_size(key,at,ebooks) VALUES(?,?,?)", s.Key, s.At, s.Ebooks)
+	return err
+}
+func (a *Archive) LatestCollectionSizes() (map[string]CollectionSize, error) {
+	rows, err := a.DB.Query(`SELECT c.key,c.at,c.ebooks FROM collection_size c
+ WHERE c.at=(SELECT max(x.at) FROM collection_size x WHERE x.key=c.key)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]CollectionSize{}
+	for rows.Next() {
+		var s CollectionSize
+		if err := rows.Scan(&s.Key, &s.At, &s.Ebooks); err != nil {
+			return nil, err
+		}
+		out[s.Key] = s
+	}
+	return out, rows.Err()
 }
