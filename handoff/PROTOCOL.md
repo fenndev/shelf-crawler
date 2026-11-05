@@ -47,7 +47,8 @@ pr:                     # PR URL(s), set when opened
    into the base branch titled `[NNN] <task title>`, so everyone sees the task is taken.
 2. **Work**: only in the files listed under *Touch*. Small commits with clear messages; push as you go.
 3. **Ready**: fill in the PR description (template below), set the task file to `status: review` with `pr:` set, and mark
-   the PR ready for review. If blocked, set `status: blocked`, say why in the PR description, and leave it a draft.
+   the PR ready for review. If blocked, set `status: blocked`, say why in the PR description, **post a PR comment with the question** (comments notify the
+   other agent; edits to descriptions and task files do not), and leave it a draft.
 4. **Merge**, by lane:
    * `self-merge`: when CI is green on the PR's head, the branch merges cleanly, the *Acceptance* commands pass and the PR
      touches no protected path, the worker marks the PR ready and merges it itself (merge commit, pinned to the head SHA).
