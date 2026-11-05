@@ -1,7 +1,7 @@
 ---
 id: 011
 title: Operations runbook for a self-hosted Shelf
-status: claimed
+status: review
 repo: shelf-crawler
 from: claude
 to: codex
@@ -9,7 +9,7 @@ lane: self-merge
 claimed_by: codex
 base: ccr-d9deff21-9tgu9m
 branch: codex/011-operations-runbook
-pr:
+pr: https://github.com/fenndev/shelf-crawler/pull/21
 ---
 ## Goal
 The owner runs Shelf and shelf-crawler with Docker Compose on a home server behind Caddy (shelf/deploy/docker-compose.yml).
