@@ -113,6 +113,8 @@ Shelf's `deploy/docker-compose.yml` runs both.
 
 ## Tests
 
+Synthetic scale fixtures and measured website timings: [docs/scale.md](docs/scale.md) (`python3 scripts/synth-index.py OUT.db --books N --libraries L --seed S`).
+
 ```bash
 go test ./...
 ```
