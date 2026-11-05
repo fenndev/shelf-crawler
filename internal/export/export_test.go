@@ -375,3 +375,60 @@ func TestApplyLive(t *testing.T) {
 		t.Errorf("empty batch updated %d", n)
 	}
 }
+
+func TestSimilarReuse(t *testing.T) {
+	db, a, out := fixture(t)
+	opts := Options{Src: db, Archive: a, Out: out, States: map[string]string{"tacoma": "WA"}, Generator: "test", Log: log.New(io.Discard, "", 0)}
+	first, err := Build(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.SimilarKept != 0 {
+		t.Fatalf("first build kept %d lists", first.SimilarKept)
+	}
+	rowsOf := func(file string) string {
+		d, err := sql.Open("sqlite", "file:"+file+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		var s string
+		d.QueryRow("SELECT group_concat(work_id||':'||rank||':'||neighbour_id||':'||coalesce(why,''), ' ') FROM (SELECT * FROM similar ORDER BY work_id, rank)").Scan(&s)
+		return s
+	}
+	want := rowsOf(first.File)
+
+	// nothing changed: every list is kept, row for row
+	second, err := Build(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.SimilarKept != second.Works {
+		t.Errorf("second build kept %d of %d lists", second.SimilarKept, second.Works)
+	}
+	if got := rowsOf(second.File); got != want {
+		t.Errorf("kept lists differ:\n got %s\nwant %s", got, want)
+	}
+
+	// one book's subjects change: its work is recomputed, the others kept
+	if _, err := db.Exec("INSERT INTO subject(id, name) VALUES(900, 'Vampires'); INSERT INTO book_subject(book_id, subject_id) VALUES(12, 900)"); err != nil {
+		t.Fatal(err)
+	}
+	third, err := Build(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.SimilarKept != third.Works-1 {
+		t.Errorf("after one change kept %d of %d lists, want all but one", third.SimilarKept, third.Works)
+	}
+
+	// a full recompute is forced by SimilarFullDays < 0
+	opts.SimilarFullDays = -1
+	fourth, err := Build(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fourth.SimilarKept != 0 {
+		t.Errorf("forced full recompute kept %d lists", fourth.SimilarKept)
+	}
+}

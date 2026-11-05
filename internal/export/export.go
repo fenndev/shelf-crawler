@@ -21,20 +21,23 @@ import (
 
 // Options for Build.
 type Options struct {
-	CoverDir  string           // optional on-disk API cover cache; read only during full export
-	Src       *sql.DB          // the crawler's working index (v1 schema)
-	Archive   *archive.Archive // id state and library records (read and written: new ids are recorded)
-	Out       string           // published path: a symlink to the newest generation, e.g. data/index/books.db
-	States    map[string]string
-	Kinds     map[string]string
-	SimilarK  int
-	Generator string
-	Log       *log.Logger
+	CoverDir string           // optional on-disk API cover cache; read only during full export
+	Src      *sql.DB          // the crawler's working index (v1 schema)
+	Archive  *archive.Archive // id state and library records (read and written: new ids are recorded)
+	Out      string           // published path: a symlink to the newest generation, e.g. data/index/books.db
+	States   map[string]string
+	Kinds    map[string]string
+	SimilarK int
+	// SimilarFullDays: recompute every similar list at least this often (default 7; negative = every build)
+	SimilarFullDays int
+	Generator       string
+	Log             *log.Logger
 }
 
 // Stats summarises a build.
 type Stats struct {
 	Books, Works, Editions, Holdings, Libraries, Indexed, Aliases, Similar int
+	SimilarKept                                                            int // works whose list was copied from the previous build
 	File                                                                   string
 }
 
@@ -358,18 +361,45 @@ func Build(o Options) (st Stats, err error) {
 		return st, w.err
 	}
 
-	// similar books
+	// similar books: unchanged works keep their previous list (simreuse.go), the rest are computed
 	t1 := time.Now()
 	in := simInputFor(s, works, canon, o.SimilarK)
-	lists := similarAll(in)
-	nSim := 0
-	for i, l := range lists {
-		for r, n := range l {
-			w.exec("INSERT INTO similar(work_id, rank, neighbour_id, why) VALUES(?,?,?,?)", in.works[i].id, r+1, n.id, n.why)
-			nSim++
+	sigs := make(map[int]uint64, len(in.works))
+	for _, sw := range in.works {
+		sigs[sw.id] = simSig(sw)
+	}
+	plan := planSimilar(o, in, sigs, time.Now())
+	var todo []int
+	for i, sw := range in.works {
+		if !plan.reuse[sw.id] {
+			todo = append(todo, i)
 		}
 	}
-	logf("export: similar lists for %d works (%d rows) in %s", len(lists), nSim, time.Since(t1).Round(time.Second))
+	nSim := 0
+	if len(todo) > 0 {
+		x := buildSimIndex(in)
+		lists := make([][]neighbour, len(todo))
+		parallel(len(todo), func(j int) { lists[j] = x.neighbours(todo[j]) })
+		for j, l := range lists {
+			for r, n := range l {
+				w.exec("INSERT INTO similar(work_id, rank, neighbour_id, why) VALUES(?,?,?,?)", in.works[todo[j]].id, r+1, n.id, n.why)
+				nSim++
+			}
+		}
+	}
+	if len(plan.reuse) > 0 {
+		n, err := copySimilar(w, plan.prev, plan.reuse)
+		if err != nil {
+			return st, fmt.Errorf("similar: copying the previous lists: %w", err)
+		}
+		nSim += n
+	}
+	simAt := builtAt
+	if !plan.full && plan.prevAt != "" {
+		simAt = plan.prevAt
+	}
+	logf("export: similar lists for %d works (%d rows) in %s: %d computed, %d kept from the previous build%s", len(in.works), nSim,
+		time.Since(t1).Round(time.Second), len(todo), len(plan.reuse), map[bool]string{true: " (full recompute)", false: ""}[plan.full])
 
 	indexed := 0
 	for _, l := range libs {
@@ -380,7 +410,7 @@ func Build(o Options) (st Stats, err error) {
 	meta := map[string]string{
 		"schema_version": shelfcrawler.SchemaVersion, "built_at": builtAt, "version": builtAt + "/" + stamp, "archive_hwm": o.Archive.HighWater(),
 		"generator": o.Generator, "similar_k": fmt.Sprint(o.SimilarK), "n_works": fmt.Sprint(len(works)), "n_libraries": fmt.Sprint(indexed),
-		"similar_at": builtAt, "source_merged_at": s.meta["merged_at"],
+		"similar_at": simAt, "source_merged_at": s.meta["merged_at"],
 	}
 	if v := s.meta["directory_updated"]; v != "" {
 		meta["directory_at"] = strings.Replace(v, " ", "T", 1) + "Z"
@@ -405,8 +435,14 @@ func Build(o Options) (st Stats, err error) {
 		return st, err
 	}
 	ok = true
+	// what the published lists were computed from, recorded once they are published
+	if err := o.Archive.PutSimilarSigs(sigs); err != nil {
+		logf("export: recording similar signatures: %v (the next build recomputes every list)", err)
+	} else if plan.full {
+		o.Archive.SetFlag("similar_full_at", builtAt)
+	}
 	st = Stats{Books: len(s.books), Works: len(works), Editions: nEd, Holdings: nHold, Libraries: len(libs), Indexed: indexed,
-		Aliases: len(res.Aliases), Similar: nSim, File: file}
+		Aliases: len(res.Aliases), Similar: nSim, SimilarKept: len(plan.reuse), File: file}
 	logf("export: published %s -> %s: %d works, %d editions, %d holdings, %d libraries (%d indexed), %d retired ids, %s",
 		o.Out, filepath.Base(file), st.Works, st.Editions, st.Holdings, st.Libraries, st.Indexed, st.Aliases, time.Since(t0).Round(time.Second))
 	return st, nil

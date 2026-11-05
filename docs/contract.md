@@ -195,6 +195,10 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
   build writes a new generation. Otherwise availability is refreshed **in place** in the current file: holdings' copies,
   holds and wait times from the working index, in one WAL transaction that sets a new `meta.version`. New works never
   appear in place. `shelf-crawler export` always does a full build. At Washington scale a full build takes about two minutes.
+* **Similar lists** are recomputed in full at least every `SIMILAR_FULL_DAYS` (default 7). In between, a full build copies
+  the previous generation's list of every work whose inputs (vector, authors, series, subjects, title words) are unchanged
+  and whose neighbours all still exist, and computes the rest; `meta.similar_at` is the last full recompute. Popularity
+  changes reach the lists at the next full recompute.
 * **Live answers**: when a book page asks for live availability (section 11.2), the crawler keeps OverDrive's answers and
   writes them into the current file every `LIVE_FLUSH_MINUTES` (default 15), in one transaction that recomputes only the
   holdings of the works concerned (same best-edition rule) and sets a new `meta.version`; `holding.avail_at` becomes the

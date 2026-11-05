@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS member_check(key TEXT NOT NULL, parent TEXT NOT NULL,
   parent_ebooks INTEGER, PRIMARY KEY(key, at)) WITHOUT ROWID;
 -- the public slug each library was first given (visitors' saved choices name libraries by slug, so a slug never moves to
 -- another library and a library keeps its slug through renames and list changes)
+-- the inputs each work's similar list was computed from (a hash), so a build can reuse unchanged lists (export.similar)
+CREATE TABLE IF NOT EXISTS similar_sig(id INTEGER PRIMARY KEY, sig INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS library_slug(key TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, assigned TEXT NOT NULL) WITHOUT ROWID;
 `
 
@@ -518,6 +520,49 @@ func (a *Archive) PutOL(docs map[string]json.RawMessage, asked []string) error {
 func (a *Archive) Flag(k string) bool {
 	var v string
 	return a.DB.QueryRow("SELECT v FROM meta WHERE k=?", k).Scan(&v) == nil
+}
+
+// MetaValue: a value from the archive's meta table ("" when absent).
+func (a *Archive) MetaValue(k string) string {
+	var v string
+	a.DB.QueryRow("SELECT v FROM meta WHERE k=?", k).Scan(&v)
+	return v
+}
+
+// SimilarSigs / PutSimilarSigs: per work, the hash of the inputs its published similar list was computed from.
+func (a *Archive) SimilarSigs() (map[int]uint64, error) {
+	out := map[int]uint64{}
+	rows, err := a.DB.Query("SELECT id, sig FROM similar_sig")
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int
+		var sig int64
+		rows.Scan(&id, &sig)
+		out[id] = uint64(sig)
+	}
+	return out, rows.Err()
+}
+
+func (a *Archive) PutSimilarSigs(sigs map[int]uint64) error {
+	return a.tx(func(t *sql.Tx) error {
+		if _, err := t.Exec("DELETE FROM similar_sig"); err != nil {
+			return err
+		}
+		st, err := t.Prepare("INSERT INTO similar_sig(id, sig) VALUES(?,?)")
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		for id, sig := range sigs {
+			if _, err := st.Exec(id, int64(sig)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (a *Archive) SetFlag(k, v string) error {
