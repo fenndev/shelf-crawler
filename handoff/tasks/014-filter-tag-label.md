@@ -1,7 +1,7 @@
 ---
 id: 014
 title: Label the tag-filter search field
-status: review
+status: merged
 repo: shelf
 from: codex
 to: any
