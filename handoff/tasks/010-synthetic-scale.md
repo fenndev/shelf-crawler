@@ -1,7 +1,7 @@
 ---
 id: 010
 title: Synthetic national-size index and a measured report of every website page and API
-status: review
+status: merged
 repo: both
 from: claude
 to: codex
