@@ -54,45 +54,8 @@ func UpdateAvailability(src *sql.DB, out string) (int, error) {
 	}
 	rows.Close()
 
-	// the working index's rows, best edition per (work, library) as in Build
-	type best struct {
-		row      availRow
-		editions int
-		fmts     int64
-	}
-	type key struct{ work, lib int }
-	bests := map[key]*best{}
-	availAt := map[int]sql.NullString{}
-	if rows, err = src.Query(`SELECT a.book_id, a.lib_id, a.rid, coalesce(a.fmts,0), coalesce(a.atype,0), a.owned, a.avail, a.holds, a.wait, l.key, l.avail_at
-		FROM avail a JOIN library l ON l.id=a.lib_id ORDER BY a.book_id, a.lib_id, a.rid`); err != nil {
-		return 0, err
-	}
-	score := holdingScore
-	for rows.Next() {
-		var a availRow
-		var lkey string
-		var at sql.NullString
-		rows.Scan(&a.book, &a.lib, &a.rid, &a.fmts, &a.always, &a.owned, &a.avail, &a.holds, &a.wait, &lkey, &at)
-		e, ok := ed[a.rid]
-		lib, lok := libOf[lkey]
-		if !ok || !lok {
-			continue // a title or library the published index does not have yet: the next full build adds it
-		}
-		availAt[lib] = at
-		k := key{e[1], lib}
-		b := bests[k]
-		if b == nil {
-			bests[k] = &best{row: a, editions: 1, fmts: a.fmts}
-			continue
-		}
-		b.editions++
-		b.fmts |= a.fmts
-		if score(a) > score(b.row) {
-			b.row = a
-		}
-	}
-	rows.Close()
-
+	// the working index's rows, best edition per (work, library) as in Build, one library at a time (ORDER BY lib_id uses
+	// avail_lib): memory is one library's collection, not the country's
 	tx, err := dst.Begin()
 	if err != nil {
 		return 0, err
@@ -103,20 +66,73 @@ func UpdateAvailability(src *sql.DB, out string) (int, error) {
 		tx.Rollback()
 		return 0, err
 	}
-	n := 0
-	for k, b := range bests {
-		a := b.row
-		res, err := st.Exec(ed[a.rid][0], b.editions, b.fmts, a.owned, a.avail, a.holds, a.wait, a.always, availAt[k.lib], k.work, k.lib)
-		if err != nil {
-			st.Close()
-			tx.Rollback()
-			return 0, err
+	defer st.Close()
+	type best struct {
+		row      availRow
+		editions int
+		fmts     int64
+	}
+	availAt := map[int]sql.NullString{}
+	bests := map[int]*best{} // work -> best, for the current library
+	var order []int
+	cur, n := -1, 0
+	flush := func() error {
+		for _, w := range order {
+			b := bests[w]
+			a := b.row
+			res, err := st.Exec(ed[a.rid][0], b.editions, b.fmts, a.owned, a.avail, a.holds, a.wait, a.always, availAt[cur], w, cur)
+			if err != nil {
+				return err
+			}
+			if c, _ := res.RowsAffected(); c > 0 {
+				n++
+			}
 		}
-		if c, _ := res.RowsAffected(); c > 0 {
-			n++
+		order = order[:0]
+		clear(bests)
+		return nil
+	}
+	if rows, err = src.Query(`SELECT a.book_id, a.lib_id, a.rid, coalesce(a.fmts,0), coalesce(a.atype,0), a.owned, a.avail, a.holds, a.wait, l.key, l.avail_at
+		FROM avail a JOIN library l ON l.id=a.lib_id ORDER BY a.lib_id, a.book_id, a.rid`); err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	for rows.Next() {
+		var a availRow
+		var lkey string
+		var at sql.NullString
+		rows.Scan(&a.book, &a.lib, &a.rid, &a.fmts, &a.always, &a.owned, &a.avail, &a.holds, &a.wait, &lkey, &at)
+		e, ok := ed[a.rid]
+		lib, lok := libOf[lkey]
+		if !ok || !lok {
+			continue // a title or library the published index does not have yet: the next full build adds it
+		}
+		if lib != cur {
+			if err := flush(); err != nil {
+				rows.Close()
+				tx.Rollback()
+				return 0, err
+			}
+			cur = lib
+		}
+		availAt[lib] = at
+		b := bests[e[1]]
+		if b == nil {
+			bests[e[1]] = &best{row: a, editions: 1, fmts: a.fmts}
+			order = append(order, e[1])
+			continue
+		}
+		b.editions++
+		b.fmts |= a.fmts
+		if holdingScore(a) > holdingScore(b.row) {
+			b.row = a
 		}
 	}
-	st.Close()
+	rows.Close()
+	if err := flush(); err != nil {
+		tx.Rollback()
+		return 0, err
+	}
 	for lib, at := range availAt {
 		tx.Exec("UPDATE library SET avail_at=? WHERE id=?", at, lib)
 	}

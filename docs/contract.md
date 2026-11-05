@@ -195,6 +195,10 @@ All columns are documented inline in `schema.sql`; this section gives the rules 
   build writes a new generation. Otherwise availability is refreshed **in place** in the current file: holdings' copies,
   holds and wait times from the working index, in one WAL transaction that sets a new `meta.version`. New works never
   appear in place. `shelf-crawler export` always does a full build. At Washington scale a full build takes about two minutes.
+* **Live answers**: when a book page asks for live availability (section 11.2), the crawler keeps OverDrive's answers and
+  writes them into the current file every `LIVE_FLUSH_MINUTES` (default 15), in one transaction that recomputes only the
+  holdings of the works concerned (same best-edition rule) and sets a new `meta.version`; `holding.avail_at` becomes the
+  time of the answer. Batched so the web app's caches, dropped on every write, are not dropped on every page view.
 * Generation files are named to the microsecond and never reused; the crawl lock means one export at a time.
 * Readers therefore see either a whole new file (new `built_at`) or a consistent in-place change (new `version`); never a
   half-built index.

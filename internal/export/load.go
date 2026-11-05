@@ -69,7 +69,6 @@ type src struct {
 	books    []*book
 	byID     map[int]*book
 	editions map[string]*edition
-	avail    []availRow
 	libs     []v1lib
 	dir      []dirEntry
 	meta     map[string]string
@@ -149,29 +148,29 @@ func load(db *sql.DB) (*src, error) {
 	}
 	rows.Close()
 
-	if rows, err = db.Query("SELECT book_id, lib_id, rid, coalesce(fmts,0), coalesce(atype,0), owned, avail, holds, wait FROM avail ORDER BY book_id, lib_id, rid"); err != nil {
+	// editions' formats and how many libraries carry each. The rows themselves are not kept (holdings are streamed from the
+	// working index when written, see streamHoldings): each row is one (edition, library) pair, so counting rows counts
+	// libraries.
+	if rows, err = db.Query("SELECT book_id, rid, coalesce(fmts,0) FROM avail"); err != nil {
 		return nil, err
 	}
-	libsOf := map[string]map[int]bool{}
 	for rows.Next() {
-		var a availRow
-		rows.Scan(&a.book, &a.lib, &a.rid, &a.fmts, &a.always, &a.owned, &a.avail, &a.holds, &a.wait)
-		s.avail = append(s.avail, a)
-		if libsOf[a.rid] == nil {
-			libsOf[a.rid] = map[int]bool{}
+		var book int
+		var rid string
+		var fmts int64
+		rows.Scan(&book, &rid, &fmts)
+		e := s.editions[rid]
+		if e == nil {
+			e = &edition{rid: rid, book: book}
+			s.editions[rid] = e
 		}
-		libsOf[a.rid][a.lib] = true
-		if e := s.editions[a.rid]; e != nil {
-			e.fmts |= a.fmts
-		} else {
-			s.editions[a.rid] = &edition{rid: a.rid, book: a.book, fmts: a.fmts}
-		}
+		e.fmts |= fmts
+		e.nLibs++
 	}
 	rows.Close()
 	// each book's editions, representative first: carried by most libraries, then with an ISBN, then reserve id order
 	byBook := map[int][]*edition{}
 	for _, e := range s.editions {
-		e.nLibs = len(libsOf[e.rid])
 		byBook[e.book] = append(byBook[e.book], e)
 	}
 	for bid, es := range byBook {

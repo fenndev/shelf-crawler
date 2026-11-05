@@ -40,7 +40,8 @@ Environment: `SHELF_DATA` (default `./data`), `EBOOKS_DB`, `SHELF_INDEX` (defaul
 `CRAWL_STATES` (also index every library of these states from the registry: `WA,OR`, `all`, or empty for none; default empty),
 `CRAWL_KINDS` (default `public,consortium`; add `academic,school,special`), `DAILY_REQUESTS` (upstream request budget per day,
 default 100000, 0 = none), `REFRESH_DAYS` (rolling full re-crawls, default 30), `SERVE_ADDR` (API, default `:8080`),
-`CRAWLER_TOKEN` (enables the admin endpoints), `COVER_CACHE_MB` (default 2048), `REGISTRY_FILE`,
+`CRAWLER_TOKEN` (enables the admin endpoints), `COVER_CACHE_MB` (default 2048), `LIVE_FLUSH_MINUTES` (how often live lookups are written into the index, default 15; 0 =
+never), `REGISTRY_FILE`,
 `RUN_AT` (daily time, default `03:30`, container local time; set `TZ`). One job runs at a time (`data/crawl.lock`).
 
 ## The daily schedule (`run`)

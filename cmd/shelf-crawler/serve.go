@@ -27,6 +27,7 @@ import (
 	"golang.org/x/image/draw"
 
 	"github.com/fenndev/shelf-crawler/internal/archive"
+	"github.com/fenndev/shelf-crawler/internal/export"
 	"github.com/fenndev/shelf-crawler/internal/index"
 	"github.com/fenndev/shelf-crawler/internal/overdrive"
 )
@@ -41,8 +42,9 @@ type api struct {
 	idxTarget string
 	work      *sql.DB // the working index, read-only (cover sources)
 
-	liveMu sync.Mutex
-	live   map[string]liveVal
+	liveMu  sync.Mutex
+	live    map[string]liveVal
+	liveOut []export.Live // answers not yet written into the indexes (flushLoop)
 
 	coverDir   string
 	coverCap   int64
@@ -130,11 +132,48 @@ func (a *api) routes() *http.ServeMux {
 	return m
 }
 
+// flushLoop writes the live answers collected since the last flush into the working and published indexes
+// (LIVE_FLUSH_MINUTES, default 15; 0 = never), in one batch so the web app's caches are not dropped on every page view.
+func (a *api) flushLoop(ctx context.Context) {
+	mins, _ := strconv.Atoi(getenv("LIVE_FLUSH_MINUTES", "15"))
+	if mins <= 0 {
+		return
+	}
+	t := time.NewTicker(time.Duration(mins) * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			a.flushLive()
+			return
+		case <-t.C:
+			a.flushLive()
+		}
+	}
+}
+
+func (a *api) flushLive() {
+	a.liveMu.Lock()
+	out := a.liveOut
+	a.liveOut = nil
+	a.liveMu.Unlock()
+	if len(out) == 0 {
+		return
+	}
+	n, err := export.ApplyLive(a.e.db, a.e.cfg.index, out)
+	if err != nil {
+		logger.Printf("api: writing %d live answers into the index: %v", len(out), err)
+		return
+	}
+	logger.Printf("api: %d live answers written into the index (%d holdings updated)", len(out), n)
+}
+
 func (a *api) serve(ctx context.Context) error {
 	addr := getenv("SERVE_ADDR", ":8080")
 	srv := &http.Server{Addr: addr, Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go a.worker(ctx)
 	go a.evictLoop(ctx)
+	go a.flushLoop(ctx)
 	go func() {
 		<-ctx.Done()
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -235,6 +274,12 @@ func (a *api) availability(w http.ResponseWriter, r *http.Request) {
 			row := availRowFrom(tid, it)
 			rows = append(rows, row)
 			a.live[key+"|"+tid] = liveVal{now, itemFrom(row, it, at, false)}
+			for rid, t := range tidOf {
+				if t == tid {
+					a.liveOut = append(a.liveOut, export.Live{Lib: key, Rid: rid, At: at, Owned: row.Owned, Avail: row.Avail,
+						Holds: row.Holds, Wait: row.Wait, Always: row.Always})
+				}
+			}
 		}
 		if len(a.live) > 200000 {
 			a.live = map[string]liveVal{}
