@@ -80,7 +80,7 @@ docker run -d -v shelf-data:/data -p 8080:8080 -e SEED_KEYS=tacoma,everett shelf
 docker run --rm -v shelf-data:/data shelf-crawler availability --all                # one-off job
 ```
 The web app mounts the same volume and reads `index/books.db`; it talks to the API for covers and live availability.
-Shelf's `deploy/docker-compose.yml` runs both.
+Shelf's `deploy/docker-compose.yml` runs both. Day-to-day operation: [operations runbook](docs/operations.md).
 
 ## How it works
 
